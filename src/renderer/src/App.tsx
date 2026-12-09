@@ -35,6 +35,9 @@ import { SettingsView } from '@/views/SettingsView'
 import { matchesFilter, TorrentsView } from '@/views/TorrentsView'
 import { ShortcutHelp, useGlobalShortcuts } from '@/components/Shortcuts'
 
+/** Stabiler Leerwert für Selektoren (ein neues `[]` je Aufruf ließe zustand endlos neu rendern) */
+const NO_CATEGORIES: string[] = []
+
 const VIEW_NAMES: Record<string, string> = {
   torrents: 'Torrents',
   dashboard: 'Dashboard',
@@ -142,7 +145,7 @@ function Sidebar() {
   const view = useApp((s) => s.view)
   const filter = useApp((s) => s.filter)
   const torrents = useApp((s) => s.torrents)
-  const categories = useApp((s) => s.settings?.categories ?? [])
+  const categories = useApp((s) => s.settings?.categories ?? NO_CATEGORIES)
   const go = (v: View, f?: Filter) => useApp.setState(f ? { view: v, filter: f } : { view: v })
 
   const counts = useMemo(() => {
