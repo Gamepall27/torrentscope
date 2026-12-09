@@ -41,13 +41,17 @@ npm run dist:dir    # nur entpackt → release\win-unpacked\Torrentscope.exe
 
 Der RAM-Cache ist standardmäßig aus (`storeCacheSlots = 0`), damit wirklich jeder Lesevorgang auf der Platte landet und geloggt wird.
 
-Alle Logs laufen durch `LogBus`: ein Ringpuffer mit 200.000 Einträgen, gebündelte Weitergabe an die UI alle 250 ms und eine NDJSON-Datei mit Rotation unter `%APPDATA%\Torrentscope\logs`. Die Datei wird ebenfalls gebündelt geschrieben (ein `write` pro 250 ms).
+Alle Logs laufen durch `LogBus`: ein Ringpuffer mit höchstens 5.000 Einträgen (Einstellung 500–5.000; die Logdatei enthält alles), gebündelte Weitergabe an die UI alle 250 ms und eine NDJSON-Datei mit Rotation unter `%APPDATA%\Torrentscope\logs`. Die Datei wird ebenfalls gebündelt geschrieben (ein `write` pro 250 ms).
 
 ## Leistung und Datensicherheit
 
 Korrekturen an WebTorrents Verhalten (alle in `TorrentEngine.ts`, ohne die Bibliothek zu verändern):
 
 - **Piece-Auswahl (`fastPieceSelection`):** WebTorrents „Rarest First“ durchsucht für jeden empfangenen Block alle Pieces, auch vorhandene, und das wiederholt (O(n²)). Ersetzt durch eine Suche nur über fehlende Pieces mit derselben Auswahl-Logik. Lokal gemessen: Main-CPU pro 129-MB-Download von 9 s auf 3,3 s, Durchsatz von 13 auf 31 MB/s.
+- **Piece-Auswahl ohne Wiederholungssuche (`pieceSelect.ts`):** Lehnt WebTorrent ein gewähltes Piece ab, suchte es erneut über alle fehlenden Pieces. Jetzt ein Durchlauf pro Auswahl, gleiche Reihenfolge (seltenstes zuerst, bei Gleichstand zufällig). Lokal gemessen (4-GB-Torrent): längster Hänger des Main-Prozesses von 1,1 s auf unter 0,3 s.
+- **MSE-Schlüsseltausch (`fastMse.ts`):** `crypto.createDiffieHellman` prüft bei jeder verschlüsselten Verbindung die Primzahl, in Electron ~45 ms synchron. Ersetzt durch dieselbe Rechnung mit BigInt (< 1 ms).
+- **Gebündeltes Schreiben (`coalesceWrites.ts`):** Protokollnachrichten an einen Peer gehen pro Durchlauf mit einem `writev` raus statt einzeln.
+- **Portwahl (`portPicker.ts`):** Ohne fest eingestellten Port wird ein Port gewählt, der für TCP und UDP frei ist. Unter Windows sind oft UDP-Bereiche reserviert; vorher scheiterte uTP dort, und der Client startete in einer Schleife neu (Downloads standen still).
 - **uTP-Rückfall (`fastUtpFallback`):** Kommt eine uTP-Verbindung nicht zustande, wird sofort per TCP verbunden. Ohne diese Korrektur wartet WebTorrent drei Wiederholungen ab (gemessen ~45 s pro Peer ohne uTP).
 - **Datei-Fortschritt (`fileDownloaded` in `bits.ts`):** WebTorrents `file.downloaded` zieht bei Dateien, die genau auf einer Piece-Grenze enden, das ganze letzte Piece ab. Fertige Torrents standen dadurch dauerhaft bei 99,9 %, und eine spätere Änderung der Dateiauswahl hob den Abschluss wieder auf.
 - **Gesicherter Fortschritt (`syncProgress`):** Alle 15 s wird das Bitfield kopiert, danach werden die seither beschriebenen Dateien per `fsync` geschrieben. Erst dann gilt die Kopie als gesichert (`syncedBitfield`). Nach Absturz oder Stromausfall setzt der Torrent dort fort, statt alles neu zu prüfen.

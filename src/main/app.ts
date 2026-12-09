@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, readFileSync, statfsSync, writeFileSync } fr
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { InvokeApi } from '../shared/api'
-import type { LogEntry, LogQuery, MainEventName, MainEvents, Settings, TorrentSource } from '../shared/types'
+import { clampLogBuffer, type LogEntry, type LogQuery, type MainEventName, type MainEvents, type Settings, type TorrentSource } from '../shared/types'
 import type { TorrentEngine } from './engine/TorrentEngine'
 import { PreviewServer } from './engine/previewServer'
 import { fmtBytes } from './engine/format'
@@ -550,6 +550,7 @@ const handlers: InvokeApi = {
       schedule: { ...settings.schedule, ...(patch.schedule ?? {}) },
       log: { ...settings.log, ...(patch.log ?? {}) }
     }
+    settings.log.bufferSize = clampLogBuffer(settings.log.bufferSize)
     persist.saveSettings(settings)
     bus.setFileSink(settings.log.toFile ? persist.logsDir : null, settings.log.retainDays)
     await engine.updateSettings(settings)

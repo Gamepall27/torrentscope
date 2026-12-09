@@ -1,6 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { DEFAULT_CATEGORIES, DEFAULT_EXTRA_TRACKERS, type FilePriority, type Settings } from '../shared/types'
+import { DEFAULT_CATEGORIES, DEFAULT_EXTRA_TRACKERS, LOG_BUFFER_MAX, clampLogBuffer, type FilePriority, type Settings } from '../shared/types'
 import { isTransientFsError, type ErrorKind } from './resilience'
 import { sanitizeCountryCounts, type CountryCounts } from './engine/countryTally'
 
@@ -94,7 +94,7 @@ export function defaultSettings(downloadsDir: string): Settings {
     storeCacheSlots: 0,
     minFreeSpaceMB: 500,
     categories: [...DEFAULT_CATEGORIES],
-    log: { disk: true, wire: true, wireBlocks: true, dht: false, bufferSize: 200_000, toFile: true, retainDays: 7 }
+    log: { disk: true, wire: true, wireBlocks: true, dht: false, bufferSize: LOG_BUFFER_MAX, toFile: true, retainDays: 7 }
   }
 }
 
@@ -239,7 +239,11 @@ export class Persistence {
     return {
       ...merged,
       schedule: mergeTyped(defaults.schedule, saved.schedule),
-      log: mergeTyped(defaults.log, saved.log)
+      log: (() => {
+        const log = mergeTyped(defaults.log, saved.log)
+        // Ältere Einstellungen hatten bis zu 5 Mio. Einträge – auf das neue Maximum begrenzen
+        return { ...log, bufferSize: clampLogBuffer(log.bufferSize) }
+      })()
     }
   }
 

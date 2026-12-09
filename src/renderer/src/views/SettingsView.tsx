@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { FolderOpen, Save } from 'lucide-react'
-import type { Settings } from '@shared/types'
+import { LOG_BUFFER_MAX, LOG_BUFFER_MIN, clampLogBuffer, type Settings } from '@shared/types'
 import { useApp } from '@/store/app'
 import { Toggle } from '@/components/ui'
 
@@ -179,9 +179,10 @@ export function SettingsView() {
               <NumInput value={s.storeCacheSlots} onChange={(v) => up('storeCacheSlots', v)} />
             </Field>
             <p className="-mt-1 text-xs text-muted">Mit Cache werden wiederholte Lesezugriffe aus dem RAM bedient und erscheinen nicht im Disk-Log.</p>
-            <Field label="Einträge im Speicher (Ringpuffer)">
-              <NumInput value={s.log.bufferSize} step={10000} onChange={(v) => upLog('bufferSize', Math.max(1000, v))} />
+            <Field label={`Einträge im Speicher (Ringpuffer, ${LOG_BUFFER_MIN.toLocaleString('de-DE')}–${LOG_BUFFER_MAX.toLocaleString('de-DE')})`}>
+              <NumInput value={s.log.bufferSize} step={500} onChange={(v) => upLog('bufferSize', clampLogBuffer(v))} />
             </Field>
+            <p className="-mt-1 text-xs text-muted">Ältere Einträge stehen vollständig in der Logdatei.</p>
             <Toggle checked={s.log.toFile} onChange={(v) => upLog('toFile', v)} label="Alles zusätzlich als NDJSON-Datei mitschreiben" />
             {s.log.toFile && (
               <Field label="Logdateien aufbewahren (Tage)">

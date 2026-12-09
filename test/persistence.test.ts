@@ -58,7 +58,7 @@ describe('Persistence', () => {
     const s = p.loadSettings(defaultSettings('C:\\dl'))
     expect(s.torrentPort).toBe(0)
     expect(s.maxActiveDownloads).toBe(7)
-    expect(s.log.bufferSize).toBe(200_000)
+    expect(s.log.bufferSize).toBe(5000)
   })
 
   it('erkennt ein unsauberes Ende', () => {
