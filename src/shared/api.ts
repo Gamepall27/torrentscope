@@ -56,6 +56,8 @@ export interface InvokeApi {
   registerMagnetHandler(): Promise<boolean>
   addPeer(id: string, addr: string): Promise<boolean>
   retryNow(ids: string[]): Promise<void>
+  /** Kumulierte Länderzählung (Verbindungen nach Land) zurücksetzen */
+  resetCountryStats(): Promise<void>
 }
 
 export type InvokeChannel = keyof InvokeApi

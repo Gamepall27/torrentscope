@@ -454,6 +454,9 @@ const handlers: InvokeApi = {
   async retryNow(ids) {
     engine.retryNow(ids)
   },
+  async resetCountryStats() {
+    engine.resetCountryStats()
+  },
   async queueMove(id, dir) {
     engine.queueMove(id, dir)
   },

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { TorrentStatus } from '@shared/types'
 import { useApp } from '@/store/app'
-import { axisSpeed, bytes, countryName, num, speed, STATUS_COLOR, STATUS_LABEL } from '@/lib/format'
+import { axisSpeed, bytes, countryName, dateTime, num, speed, STATUS_COLOR, STATUS_LABEL } from '@/lib/format'
 import { RangePicker, TimeChart, type RangeSec } from '@/components/TimeChart'
 import { Stat } from '@/components/ui'
 
@@ -13,14 +13,13 @@ export function DashboardView() {
   const [range, setRange] = useState<RangeSec>(300)
   const last = history.at(-1)
 
-  const countries = useMemo(() => {
-    const entries = Object.entries(global?.countries ?? {}).sort((a, b) => b[1] - a[1])
-    const top = entries.slice(0, 9)
-    const rest = entries.slice(9).reduce((a, [, n]) => a + n, 0)
-    const rows = top.map(([c, n]) => ({ code: c, label: countryName(c), n }))
-    if (rest) rows.push({ code: 'other', label: 'Weitere', n: rest })
-    return rows
-  }, [global])
+  const countries = useMemo(() => countryRows(global?.countries, 9), [global?.countries])
+  const cumulative = useMemo(() => countryRows(global?.countryConnections, 14), [global?.countryConnections])
+  const cumulativeTotal = useMemo(
+    () => Object.values(global?.countryConnections ?? {}).reduce((a, n) => a + n, 0),
+    [global?.countryConnections]
+  )
+  const [confirmReset, setConfirmReset] = useState(false)
 
   const statusCounts = useMemo(() => {
     const m = new Map<TorrentStatus, number>()
@@ -91,30 +90,50 @@ export function DashboardView() {
         <div className="card p-3">
           <div className="mb-2 text-[13px] font-medium">Peers nach Land</div>
           {countries.length ? (
-            <div style={{ height: Math.max(120, countries.length * 30 + 20) }}>
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={countries} layout="vertical" margin={{ top: 0, right: 40, bottom: 0, left: 0 }} barCategoryGap={6}>
-                  <CartesianGrid horizontal={false} stroke="#303030" />
-                  <XAxis type="number" allowDecimals={false} stroke="#474747" tick={{ fill: '#9c9c9c', fontSize: 11 }} tickLine={false} />
-                  <YAxis type="category" dataKey="label" width={170} stroke="#474747" tick={{ fill: '#efefef', fontSize: 12 }} tickLine={false} axisLine={false} />
-                  <Tooltip
-                    cursor={{ fill: 'rgba(255,255,255,0.04)' }}
-                    content={({ active, payload }) =>
-                      active && payload?.length ? (
-                        <div className="rounded-md border border-white/10 bg-surface-2 px-3 py-2 text-xs shadow-xl">
-                          {String(payload[0].payload.label)}: <span className="tnum">{payload[0].value}</span> Peers
-                        </div>
-                      ) : null
-                    }
-                  />
-                  <Bar dataKey="n" fill="#338ced" maxBarSize={20} radius={[0, 4, 4, 0]} isAnimationActive={false}>
-                    <LabelList dataKey="n" position="right" fill="#efefef" fontSize={12} />
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
+            <CountryBars rows={countries} unit="Peers" />
           ) : (
             <div className="py-10 text-center text-[13px] text-muted">Keine verbundenen Peers (oder GeoIP wird noch geladen).</div>
+          )}
+        </div>
+
+        <div className="card col-span-2 p-3">
+          <div className="mb-1 flex items-center gap-3">
+            <div className="text-[13px] font-medium">Verbindungen nach Land (gesamt)</div>
+            <div className="text-xs text-muted">
+              <span className="tnum">{num(cumulativeTotal)}</span> Verbindungen seit {dateTime(global?.countryConnectionsSince)}
+            </div>
+            <div className="ml-auto flex items-center gap-2">
+              {confirmReset ? (
+                <>
+                  <span className="text-xs text-muted">Zählung wirklich zurücksetzen?</span>
+                  <button
+                    className="btn text-[#eb6263]"
+                    onClick={() => {
+                      setConfirmReset(false)
+                      void window.api.resetCountryStats()
+                    }}
+                  >
+                    Zurücksetzen
+                  </button>
+                  <button className="btn" onClick={() => setConfirmReset(false)}>
+                    Abbrechen
+                  </button>
+                </>
+              ) : (
+                <button className="btn-ghost" disabled={!cumulativeTotal} onClick={() => setConfirmReset(true)}>
+                  Zurücksetzen
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="mb-2 text-xs text-muted">
+            Jede neue Peer-Verbindung zählt einmal für das Land des Peers, unabhängig davon, wie lange sie besteht. Verbindet sich derselbe Peer später
+            erneut, zählt das als weitere Verbindung. Web-Seeds werden nicht gezählt. Die Zählung bleibt über Neustarts erhalten.
+          </div>
+          {cumulative.length ? (
+            <CountryBars rows={cumulative} unit="Verbindungen" color="#00a888" />
+          ) : (
+            <div className="py-10 text-center text-[13px] text-muted">Noch keine Verbindungen gezählt.</div>
           )}
         </div>
 
@@ -148,6 +167,44 @@ export function DashboardView() {
           )}
         </div>
       </div>
+    </div>
+  )
+}
+
+type CountryRow = { code: string; label: string; n: number }
+
+/** Länder absteigend sortiert; alles nach den ersten `top` Einträgen wird zu „Weitere“ zusammengefasst. */
+function countryRows(counts: Record<string, number> | undefined, top: number): CountryRow[] {
+  const entries = Object.entries(counts ?? {}).sort((a, b) => b[1] - a[1])
+  const rest = entries.slice(top).reduce((a, [, n]) => a + n, 0)
+  const rows = entries.slice(0, top).map(([c, n]) => ({ code: c, label: countryName(c), n }))
+  if (rest) rows.push({ code: 'other', label: `Weitere (${entries.length - top} Länder)`, n: rest })
+  return rows
+}
+
+function CountryBars({ rows, unit, color = '#338ced' }: { rows: CountryRow[]; unit: string; color?: string }) {
+  return (
+    <div style={{ height: Math.max(120, rows.length * 30 + 20) }}>
+      <ResponsiveContainer width="100%" height="100%">
+        <BarChart data={rows} layout="vertical" margin={{ top: 0, right: 56, bottom: 0, left: 0 }} barCategoryGap={6}>
+          <CartesianGrid horizontal={false} stroke="#303030" />
+          <XAxis type="number" allowDecimals={false} stroke="#474747" tick={{ fill: '#9c9c9c', fontSize: 11 }} tickLine={false} />
+          <YAxis type="category" dataKey="label" width={170} stroke="#474747" tick={{ fill: '#efefef', fontSize: 12 }} tickLine={false} axisLine={false} />
+          <Tooltip
+            cursor={{ fill: 'rgba(255,255,255,0.04)' }}
+            content={({ active, payload }) =>
+              active && payload?.length ? (
+                <div className="rounded-md border border-white/10 bg-surface-2 px-3 py-2 text-xs shadow-xl">
+                  {String(payload[0].payload.label)}: <span className="tnum">{num(Number(payload[0].value))}</span> {unit}
+                </div>
+              ) : null
+            }
+          />
+          <Bar dataKey="n" fill={color} maxBarSize={20} radius={[0, 4, 4, 0]} isAnimationActive={false}>
+            <LabelList dataKey="n" position="right" fill="#efefef" fontSize={12} formatter={(v: unknown) => num(Number(v))} />
+          </Bar>
+        </BarChart>
+      </ResponsiveContainer>
     </div>
   )
 }

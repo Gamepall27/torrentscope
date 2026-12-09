@@ -226,6 +226,10 @@ export interface GlobalInfo {
   logRate: number
   utpAvailable: boolean
   countries: Record<string, number>
+  /** Kumulierte Peer-Verbindungen je Land über alle Sitzungen (jede Verbindung zählt einmal) */
+  countryConnections: Record<string, number>
+  /** Seit wann die kumulierte Länderzählung läuft (ms) */
+  countryConnectionsSince: number
   limits: { down: number; up: number; alt: boolean; noUpload?: boolean }
   /** Ressourcenverbrauch von Torrentscope selbst */
   proc?: ProcessStats

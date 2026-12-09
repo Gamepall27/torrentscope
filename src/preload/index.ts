@@ -7,7 +7,8 @@ const channels: InvokeChannel[] = [
   'move', 'setFilePriorities', 'setSequential', 'setCategory', 'setTags', 'queueMove', 'getDetail',
   'getHistory', 'getLogs', 'clearLogs', 'exportLogs', 'openLogFolder', 'openPath', 'showInFolder',
   'chooseDirectory', 'chooseTorrentFiles', 'chooseFileOrFolder', 'chooseSaveTorrent', 'diskSpace',
-  'getSettings', 'setSettings', 'createTorrent', 'previewUrl', 'copyText', 'reportError', 'registerMagnetHandler', 'addPeer', 'retryNow'
+  'getSettings', 'setSettings', 'createTorrent', 'previewUrl', 'copyText', 'reportError', 'registerMagnetHandler', 'addPeer', 'retryNow',
+  'resetCountryStats'
 ]
 
 const invokers = Object.fromEntries(
