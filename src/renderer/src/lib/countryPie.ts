@@ -6,6 +6,8 @@ export interface PieSlice {
   share: number
   /** Nur bei 'other': wie viele Länder zusammengefasst sind */
   countries?: number
+  /** Nur bei 'other': die zusammengefassten Länder einzeln (absteigend) */
+  members?: PieSlice[]
 }
 
 /**
@@ -19,21 +21,17 @@ export function pieSlices(counts: Record<string, number> | undefined, maxSlices 
   const total = entries.reduce((a, [, n]) => a + n, 0)
   if (!total) return []
   const slices: PieSlice[] = []
-  let restN = 0
-  let restCountries = 0
+  const rest: PieSlice[] = []
   for (const [code, n] of entries) {
-    if (slices.length < maxSlices && n / total >= minShare) slices.push({ code, n, share: n / total })
-    else {
-      restN += n
-      restCountries++
-    }
+    const slice = { code, n, share: n / total }
+    if (slices.length < maxSlices && slice.share >= minShare) slices.push(slice)
+    else rest.push(slice)
   }
   // Ein einzelnes übriges Land braucht keine Sammelgruppe
-  if (restCountries === 1) {
-    const [code, n] = entries.find(([c]) => !slices.some((s) => s.code === c))!
-    slices.push({ code, n, share: n / total })
-  } else if (restCountries > 1) {
-    slices.push({ code: 'other', n: restN, share: restN / total, countries: restCountries })
+  if (rest.length === 1) slices.push(rest[0])
+  else if (rest.length > 1) {
+    const n = rest.reduce((a, r) => a + r.n, 0)
+    slices.push({ code: 'other', n, share: n / total, countries: rest.length, members: rest })
   }
   return slices
 }

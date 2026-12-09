@@ -11,6 +11,7 @@ describe('pieSlices', () => {
     const s = pieSlices({ DE: 50, US: 30, FR: 10, NL: 1, IT: 1, ES: 1 }, 9, 0.05)
     expect(s.map((x) => x.code)).toEqual(['DE', 'US', 'FR', 'other'])
     expect(s.at(-1)).toMatchObject({ n: 3, countries: 3 })
+    expect(s.at(-1)?.members?.map((m) => m.code)).toEqual(['ES', 'IT', 'NL'])
     expect(s.reduce((a, x) => a + x.share, 0)).toBeCloseTo(1)
   })
 
