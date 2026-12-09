@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { InvokeApi } from '../shared/api'
 import type { LogEntry, LogQuery, MainEventName, MainEvents, Settings, TorrentSource } from '../shared/types'
-import { TorrentEngine } from './engine/TorrentEngine'
+import type { TorrentEngine } from './engine/TorrentEngine'
 import { PreviewServer } from './engine/previewServer'
 import { fmtBytes } from './engine/format'
 import { makeIconPng } from './icon'
@@ -94,20 +94,54 @@ busRef = bus
 persist.onNote = (level, msg) => bus.push({ cat: 'app', level, msg })
 persist.flushNotes()
 
-const engine = new TorrentEngine(
-  settings,
-  persist,
-  bus,
-  {
-    send,
-    trash: (p) => shell.trashItem(p)
-  },
-  { uncleanExit }
-)
-const preview = new PreviewServer(engine)
-// Für Messungen/Diagnose über den Node-Inspector (nur im Entwicklungsbetrieb)
-if (!app.isPackaged) Object.assign(globalThis, { __tscope: { app, engine, bus } })
-preview.onError = (msg) => bus.push({ cat: 'app', level: 'warn', msg })
+// Die Engine wird erst nach dem Öffnen des Fensters geladen: Das Auswerten von WebTorrent
+// blockiert den Main-Prozess spürbar. Bis dahin zeigt die Oberfläche „Starte Torrentscope …“,
+// und IPC-Aufrufe warten auf `engineReady`.
+let engine!: TorrentEngine
+let preview!: PreviewServer
+let resolveEngine!: () => void
+let rejectEngine!: (err: unknown) => void
+const engineReady = new Promise<void>((res, rej) => {
+  resolveEngine = res
+  rejectEngine = rej
+})
+// Nicht abgefangene Ablehnung vermeiden – der Fehler wird in startEngine() gemeldet
+engineReady.catch(() => undefined)
+
+async function startEngine(): Promise<void> {
+  try {
+    const { TorrentEngine } = await import('./engine/TorrentEngine')
+    engine = new TorrentEngine(
+      settings,
+      persist,
+      bus,
+      {
+        send,
+        trash: (p) => shell.trashItem(p)
+      },
+      { uncleanExit }
+    )
+    preview = new PreviewServer(engine)
+    // Für Messungen/Diagnose über den Node-Inspector (nur im Entwicklungsbetrieb)
+    if (!app.isPackaged) Object.assign(globalThis, { __tscope: { app, engine, bus } })
+    preview.onError = (msg) => bus.push({ cat: 'app', level: 'warn', msg })
+  } catch (err) {
+    rejectEngine(err)
+    throw err
+  }
+  try {
+    await preview.listen()
+    bus.push({ cat: 'app', level: 'info', msg: `Vorschau-Server auf 127.0.0.1:${preview.port}` })
+  } catch (err) {
+    bus.push({ cat: 'app', level: 'error', msg: `Vorschau-Server konnte nicht starten: ${errMessage(err)} – Vorschau nicht verfügbar` })
+  }
+  try {
+    await engine.init()
+  } catch (err) {
+    onFatal('Engine-Start', err)
+  }
+  resolveEngine()
+}
 
 // ---------------------------------------------------------------------------
 // Nebeneffekte bestimmter Events (Benachrichtigung, Taskleiste, Tray)
@@ -119,7 +153,7 @@ function sideEffects<K extends MainEventName>(event: K, payload: MainEvents[K]):
     if (settings.notifyOnComplete && Notification.isSupported()) {
       new Notification({ title: 'Download fertig', body: p.name, icon: nativeImage.createFromBuffer(makeIconPng(64, true)) }).show()
     }
-    if (settings.openFolderOnComplete) {
+    if (settings.openFolderOnComplete && engine) {
       const snap = engine.snapshots().find((s) => s.infoHash === p.infoHash)
       if (snap) void shell.openPath(snap.path)
     }
@@ -279,8 +313,8 @@ function createTray(): void {
     Menu.buildFromTemplate([
       { label: 'Torrentscope anzeigen', click: showWindow },
       { type: 'separator' },
-      { label: 'Alle fortsetzen', click: () => trySafe('Tray', () => engine.resumeAll()) },
-      { label: 'Alle pausieren', click: () => trySafe('Tray', () => engine.pauseAll()) },
+      { label: 'Alle fortsetzen', click: () => trySafe('Tray', () => engine?.resumeAll()) },
+      { label: 'Alle pausieren', click: () => trySafe('Tray', () => engine?.pauseAll()) },
       { type: 'separator' },
       {
         label: 'Beenden',
@@ -544,6 +578,7 @@ const handlers: InvokeApi = {
 for (const [channel, fn] of Object.entries(handlers)) {
   ipcMain.handle(channel, async (_e, ...args: unknown[]) => {
     try {
+      await engineReady
       return await (fn as (...a: unknown[]) => unknown)(...args)
     } catch (err) {
       bus.push({ cat: 'app', level: 'error', msg: `${channel}: ${(err as Error).message}` })
@@ -574,7 +609,7 @@ function startResourceMonitor(): void {
         heapMB,
         cpu: Math.round(sum((m) => m.cpu.percentCPUUsage) * 10) / 10
       }
-      engine.processStats = stats
+      if (engine) engine.processStats = stats
       if (++n % 12 === 0) {
         bus.push({
           cat: 'app',
@@ -596,19 +631,19 @@ function startResourceMonitor(): void {
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null)
   bus.push({ cat: 'app', level: 'info', msg: `Torrentscope startet · Daten: ${app.getPath('userData')}` })
+  // Fenster zuerst. Das Laden der Engine blockiert den Main-Prozess, deshalb erst starten,
+  // wenn das Fenster sichtbar ist (spätestens nach 1,5 s, z. B. wenn es nie angezeigt wird)
+  createWindow()
+  createTray()
+  await new Promise<void>((res) => {
+    win?.once('show', () => res())
+    setTimeout(res, 1500)
+  })
   try {
-    await preview.listen()
-    bus.push({ cat: 'app', level: 'info', msg: `Vorschau-Server auf 127.0.0.1:${preview.port}` })
-  } catch (err) {
-    bus.push({ cat: 'app', level: 'error', msg: `Vorschau-Server konnte nicht starten: ${errMessage(err)} – Vorschau nicht verfügbar` })
-  }
-  try {
-    await engine.init()
+    await startEngine()
   } catch (err) {
     onFatal('Engine-Start', err)
   }
-  createWindow()
-  createTray()
   void watchClipboard()
   startResourceMonitor()
   handleExternal(sourcesFromArgv(process.argv))
@@ -627,13 +662,13 @@ app.on('before-quit', (e) => {
   void (async () => {
     try {
       // Hartes Zeitlimit: Beenden darf nie hängen bleiben
-      await Promise.race([engine.shutdown(), new Promise((r) => setTimeout(r, 8000))])
+      if (engine) await Promise.race([engine.shutdown(), new Promise((r) => setTimeout(r, 8000))])
     } catch (err) {
       writeCrashLog('Beenden', err)
     } finally {
       try {
         bus.dispose()
-        preview.close()
+        preview?.close()
       } catch {
         /* ignorieren */
       }

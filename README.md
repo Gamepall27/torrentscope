@@ -49,6 +49,7 @@ Korrekturen an WebTorrents Verhalten (alle in `TorrentEngine.ts`, ohne die Bibli
 
 - **Piece-Auswahl (`fastPieceSelection`):** WebTorrents „Rarest First“ durchsucht für jeden empfangenen Block alle Pieces, auch vorhandene, und das wiederholt (O(n²)). Ersetzt durch eine Suche nur über fehlende Pieces mit derselben Auswahl-Logik. Lokal gemessen: Main-CPU pro 129-MB-Download von 9 s auf 3,3 s, Durchsatz von 13 auf 31 MB/s.
 - **uTP-Rückfall (`fastUtpFallback`):** Kommt eine uTP-Verbindung nicht zustande, wird sofort per TCP verbunden. Ohne diese Korrektur wartet WebTorrent drei Wiederholungen ab (gemessen ~45 s pro Peer ohne uTP).
+- **Datei-Fortschritt (`fileDownloaded` in `bits.ts`):** WebTorrents `file.downloaded` zieht bei Dateien, die genau auf einer Piece-Grenze enden, das ganze letzte Piece ab. Fertige Torrents standen dadurch dauerhaft bei 99,9 %, und eine spätere Änderung der Dateiauswahl hob den Abschluss wieder auf.
 - **Gesicherter Fortschritt (`syncProgress`):** Alle 15 s wird das Bitfield kopiert, danach werden die seither beschriebenen Dateien per `fsync` geschrieben. Erst dann gilt die Kopie als gesichert (`syncedBitfield`). Nach Absturz oder Stromausfall setzt der Torrent dort fort, statt alles neu zu prüfen.
 
 Einstellungen dazu: Verbindungen pro Torrent (Standard 100), zusätzliche öffentliche Tracker (nur für nicht-private Torrents) und „Nach Abschluss alle Daten noch einmal prüfen“.
@@ -60,7 +61,7 @@ Tastenkürzel: **F1** oder **?** in der App.
 ## Aufbau
 
 ```
-src/main/index.ts                  Bootstrap (ersetzt das WebRTC-Polyfill, siehe unten)
+src/main/index.ts                  Einstieg (lädt app.ts)
 src/main/app.ts                    Fenster, Tray, IPC, Benachrichtigungen, Zwischenablage
 src/main/engine/TorrentEngine.ts   WebTorrent-Steuerung, Warteschlange, Seed-Ziele, Zeitplan, Statistik
 src/main/engine/InstrumentedStore.ts
@@ -70,7 +71,9 @@ src/main/log/LogBus.ts
 src/renderer/src/                  React-UI (Zustand, Recharts, Tailwind)
 ```
 
-**WebRTC:** WebTorrent lädt über `simple-peer` das native Modul `node-datachannel`. Ein Desktop-Client braucht WebRTC nicht, deshalb ersetzt `src/main/index.ts` das Polyfill per `module.registerHooks` durch einen Platzhalter. Es werden nur WebSocket-Tracker übersprungen, die ausschließlich Browser-Peers liefern.
+**Bündelung und Start:** WebTorrent, parse-torrent, create-torrent, mime und fs-chunk-store werden in den Main-Prozess gebündelt (deshalb `devDependencies`). In `dependencies` stehen nur Module, die zur Laufzeit aus `node_modules` geladen werden: die nativen `utp-native` und `fs-native-extensions` sowie `geoip-lite` (Datendateien). Das Fenster öffnet sofort, die Engine wird erst danach geladen; IPC-Aufrufe warten so lange.
+
+**WebRTC:** WebTorrent lädt über `simple-peer` das native Modul `node-datachannel`. Ein Desktop-Client braucht WebRTC nicht, deshalb ersetzt `electron.vite.config.ts` das Polyfill beim Bündeln durch `src/main/webrtc-stub.ts`, und `node-datachannel` wird nicht mitgepackt. Es werden nur WebSocket-Tracker übersprungen, die ausschließlich Browser-Peers liefern.
 
 ## Lizenz
 

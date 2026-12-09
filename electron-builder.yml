@@ -13,6 +13,10 @@ files:
   # GeoIP: nur die Länderdaten, die Stadtdaten (~108 MB) nutzt die App nicht
   - '!node_modules/geoip-lite/data/geoip-city*.dat'
   - '!node_modules/geoip-lite/data/city.checksum'
+  # WebRTC ist abgeschaltet (Platzhalter in src/main/index.ts) – das native Modul (~8 MB) wird nie geladen
+  - '!node_modules/node-datachannel/**'
+  # Nur x64-Installer: 32-Bit-Prebuilds werden nicht gebraucht
+  - '!node_modules/**/prebuilds/win32-ia32/**'
   - '!node_modules/**/{test,tests,__tests__,example,examples,docs,.github}/**'
   - '!node_modules/**/*.{md,markdown,ts,map}'
 asar: true
@@ -22,6 +26,8 @@ compression: maximum
 # Keine Neukompilierung nativer Module (es gibt nur optionale mit fertigen Prebuilds)
 npmRebuild: false
 electronDist: node_modules/electron/dist
+# Chromium-Sprachdateien nur für Deutsch und Englisch (alle 55 wären ~49 MB entpackt)
+electronLanguages: [de, en-US]
 
 win:
   target:

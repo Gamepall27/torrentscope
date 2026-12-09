@@ -30,12 +30,25 @@ import type {
 import type { LogBus, LogInput } from '../log/LogBus'
 import type { Persistence, TorrentRecord, Totals } from '../persistence'
 import { DiskContext, createInstrumentedStore } from './InstrumentedStore'
-import { countBits } from './bits'
+import { countBits, fileDownloaded, type PieceLayout } from './bits'
 import { fmtBytes, inTimeWindow } from './format'
 import { clientFromPeerId, peerLabel, tapWire } from './wireTap'
 import { MAX_TORRENT_RETRIES, RateLimiter, classifyTorrentError, errCode, errMessage, retryDelay } from '../resilience'
 
 const MiB = 1024 * 1024
+
+/** Piece-Aufteilung eines WebTorrent-Torrents für `fileDownloaded` (null ohne Bitfield) */
+function pieceLayout(t: any): PieceLayout | null {
+  const bf = t.bitfield
+  if (!bf || !t.pieces) return null
+  return {
+    pieceLength: t.pieceLength,
+    lastPieceLength: t.lastPieceLength,
+    numPieces: t.pieces.length,
+    has: (i) => bf.get(i),
+    missing: (i) => t.pieces[i]?.missing ?? 0
+  }
+}
 /** Ohne empfangene Daten so lange warten, bevor ein Torrent weich neu gestartet wird */
 const STALL_MS = 10 * 60_000
 const STALL_RESTART_GAP_MS = 15 * 60_000
@@ -1404,10 +1417,11 @@ export class TorrentEngine {
     if (t?.ready) {
       wanted = 0
       downloaded = 0
+      const layout = pieceLayout(t)
       t.files.forEach((f: any, i: number) => {
         if ((rec.priorities?.[i] ?? 2) === 0) return
         wanted += f.length
-        downloaded += Math.min(f.downloaded, f.length)
+        downloaded += layout ? fileDownloaded(layout, f.offset, f.length) : 0
       })
       progress = wanted ? downloaded / wanted : 1
     }
@@ -1459,8 +1473,9 @@ export class TorrentEngine {
     const meta = lt.meta
     const files: FileInfo[] = []
     const srcFiles: any[] = t?.ready ? t.files : (meta?.files ?? [])
+    const layout = t?.ready ? pieceLayout(t) : null
     if (want.has('files')) srcFiles.forEach((f: any, i: number) => {
-      const downloaded = t?.ready ? Math.min(f.downloaded, f.length) : (rec.completedAt && (rec.priorities?.[i] ?? 2) > 0 ? f.length : 0)
+      const downloaded = t?.ready ? (layout ? fileDownloaded(layout, f.offset, f.length) : 0) : (rec.completedAt && (rec.priorities?.[i] ?? 2) > 0 ? f.length : 0)
       files.push({
         index: i,
         path: f.path,
