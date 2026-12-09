@@ -138,6 +138,16 @@ export async function initApp(): Promise<void> {
   const api = window.api
   const st = useApp.setState
 
+  // Quellen beim Start (magnet:-Link/.torrent per Kommandozeile) können eintreffen, während
+  // getInitialState() noch auf die Engine wartet. Der Preload puffert nichts, daher den
+  // Listener sofort anmelden und Quellen bis zum Ende der Initialisierung sammeln.
+  const earlyExternal: TorrentSource[] = []
+  let initDone = false
+  api.on('external-add', (source) => {
+    if (initDone) void addSource(source)
+    else earlyExternal.push(source)
+  })
+
   const init = await api.getInitialState()
   logStore.capacity = init.settings.log.bufferSize
   logStore.entries = await api.getLogs({ limit: init.settings.log.bufferSize })
@@ -186,7 +196,6 @@ export async function initApp(): Promise<void> {
   })
   api.on('toast', (t) => useApp.getState().toast(t))
   api.on('needs-file-selection', (info) => st({ fileSelect: info }))
-  api.on('external-add', (source) => void addSource(source))
   api.on('clipboard-magnet', (magnet) => {
     useApp.getState().toast(
       {
@@ -205,6 +214,8 @@ export async function initApp(): Promise<void> {
     )
     if (useApp.getState().settings?.soundOnComplete) playChime()
   })
+  initDone = true
+  for (const source of earlyExternal.splice(0)) void addSource(source)
 }
 
 // Ansicht und Filter beim nächsten Start wiederherstellen
