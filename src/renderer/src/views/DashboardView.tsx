@@ -212,6 +212,7 @@ function CountryBars({ rows, unit, color = '#338ced' }: { rows: CountryRow[]; un
 
 const PIE_COLORS = ['#338ced', '#00a888', '#e76624', '#9887ef', '#d28e05', '#e0559b', '#3fb8d4', '#7bb33b', '#c9a227']
 const OTHER_COLOR = '#5c5c5c'
+const OTHER_SHADES = ['#6b6b6b', '#5c5c5c', '#4d4d4d', '#7a7a7a', '#555555', '#646464']
 
 function sliceLabel(s: PieSlice): string {
   return s.code === 'other' ? `Andere (${s.countries} Länder)` : countryName(s.code)
@@ -220,11 +221,18 @@ function sliceLabel(s: PieSlice): string {
 const pct1 = (share: number) => `${num(share * 100, share < 0.1 ? 1 : 0)} %`
 
 function CountryPie({ slices, total }: { slices: PieSlice[]; total: number }) {
-  const data = slices.map((s, i) => ({
+  // Tabelle: kleine Länder als „Andere“ zusammengefasst
+  const legend = slices.map((s, i) => ({
     ...s,
     label: sliceLabel(s),
     color: s.code === 'other' ? OTHER_COLOR : PIE_COLORS[i % PIE_COLORS.length]
   }))
+  // Diagramm: jedes Land einzeln; die Länder aus „Andere“ in Grautönen
+  const data = legend.flatMap((s) =>
+    s.members
+      ? s.members.map((m, j) => ({ ...m, label: countryName(m.code), color: OTHER_SHADES[j % OTHER_SHADES.length] }))
+      : [s]
+  )
   return (
     <div className="flex items-center gap-6">
       <div className="relative h-[240px] w-[240px] shrink-0">
@@ -236,7 +244,7 @@ function CountryPie({ slices, total }: { slices: PieSlice[]; total: number }) {
               nameKey="label"
               innerRadius={62}
               outerRadius={112}
-              paddingAngle={data.length > 1 ? 1 : 0}
+              paddingAngle={data.length > 1 && data.length <= 40 ? 1 : 0}
               stroke="none"
               startAngle={90}
               endAngle={-270}
@@ -264,7 +272,7 @@ function CountryPie({ slices, total }: { slices: PieSlice[]; total: number }) {
         </div>
       </div>
       <ul className="grid min-w-0 flex-1 grid-cols-[auto_1fr_auto_auto] items-center gap-x-3 gap-y-1.5 text-[13px]">
-        {data.map((d) => (
+        {legend.map((d) => (
           <li key={d.code} className="contents">
             <span className="inline-block h-2.5 w-2.5 rounded-sm" style={{ background: d.color }} />
             <span className="truncate">{d.label}</span>
