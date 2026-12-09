@@ -820,18 +820,20 @@ export class TorrentEngine {
       const peer = peerLabel(wire)
       const kind = wire.type ?? 'tcp'
       L('info', `Peer verbunden: ${peer} (${kind})`, 'net')
-      // „Nur herunterladen“: Peer bleibt gechokt, es werden keine Pieces ausgeliefert
+      try {
+        tapWire(wire, ih, lt.ctx, (e) => this.log(e), () => ({ wire: this.settings.log.wire, blocks: this.settings.log.wireBlocks }))
+      } catch (err) {
+        this.internalError('Protokoll-Mitschnitt', err)
+      }
+      // „Nur herunterladen“: Peer bleibt gechokt, es werden keine Pieces ausgeliefert.
+      // Erst nach tapWire anwenden, damit die Sperre außen liegt: unterdrückte unchoke/piece-Aufrufe
+      // erreichen den Mitschnitt nicht, echte choke/reject-Nachrichten werden weiter geloggt.
       if (kind !== 'webSeed') {
         try {
           blockUpload(wire, () => this.settings.downloadOnly)
         } catch (err) {
           this.internalError('Upload-Sperre', err)
         }
-      }
-      try {
-        tapWire(wire, ih, lt.ctx, (e) => this.log(e), () => ({ wire: this.settings.log.wire, blocks: this.settings.log.wireBlocks }))
-      } catch (err) {
-        this.internalError('Protokoll-Mitschnitt', err)
       }
       wire.once('close', () => L('info', `Peer getrennt: ${peer} · ↓ ${fmtBytes(wire.downloaded)} ↑ ${fmtBytes(wire.uploaded)}`, 'net'))
     })

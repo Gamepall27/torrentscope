@@ -85,4 +85,22 @@ describe('Upload-Sperre (Nur herunterladen)', () => {
     blockUpload(w, () => false)
     expect(w.unchoke).toBe(first)
   })
+  it('liegt außen um einen Protokoll-Mitschnitt: unterdrückte Aufrufe werden nicht als gesendet geloggt', () => {
+    const { w } = fakeWire()
+    const logged: string[] = []
+    // wie tapWire: Methoden der Verbindung umhüllen und jeden Aufruf als ausgehend loggen
+    for (const name of ['choke', 'unchoke', 'piece', 'reject', 'allowedFast'] as const) {
+      const orig = (w as any)[name]
+      ;(w as any)[name] = function (this: unknown, ...args: any[]) {
+        logged.push(`${name} ${args[0] ?? ''}`.trim())
+        return orig.apply(this, args)
+      }
+    }
+    w.amChoking = false
+    blockUpload(w, () => true)
+    w.unchoke()
+    w.allowedFast(4)
+    w.piece(7, 0, new Uint8Array(16384))
+    expect(logged).toEqual(['choke', 'reject 7'])
+  })
 })
