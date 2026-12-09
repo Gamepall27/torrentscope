@@ -71,3 +71,7 @@ src/renderer/src/                  React-UI (Zustand, Recharts, Tailwind)
 ```
 
 **WebRTC:** WebTorrent lädt über `simple-peer` das native Modul `node-datachannel`. Ein Desktop-Client braucht WebRTC nicht, deshalb ersetzt `src/main/index.ts` das Polyfill per `module.registerHooks` durch einen Platzhalter. Es werden nur WebSocket-Tracker übersprungen, die ausschließlich Browser-Peers liefern.
+
+## Lizenz
+
+MIT – siehe [LICENSE](LICENSE).
