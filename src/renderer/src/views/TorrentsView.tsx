@@ -365,9 +365,12 @@ function Toolbar({ sel, onAction }: { sel: string[]; onAction: (k: string) => vo
   )
 }
 
-function RemoveDialog({ ids, onClose }: { ids: string[]; onClose: () => void }) {
+export function RemoveDialog({ ids, onClose }: { ids: string[]; onClose: () => void }) {
   const [withFiles, setWithFiles] = useState(false)
-  const torrents = useApp((s) => s.torrents.filter((t) => ids.includes(t.infoHash)))
+  // Nicht im Selektor filtern: Ein neues Array bei jedem Aufruf löst in zustand 5 eine
+  // Endlosschleife aus (React-Fehler #185), der Dialog stürzt ab und nichts wird entfernt.
+  const all = useApp((s) => s.torrents)
+  const torrents = useMemo(() => all.filter((t) => ids.includes(t.infoHash)), [all, ids])
   return (
     <Modal
       title={ids.length === 1 ? 'Torrent entfernen' : `${ids.length} Torrents entfernen`}
