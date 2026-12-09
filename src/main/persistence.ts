@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSy
 import { basename, dirname, join } from 'node:path'
 import { DEFAULT_CATEGORIES, DEFAULT_EXTRA_TRACKERS, type FilePriority, type Settings } from '../shared/types'
 import { isTransientFsError, type ErrorKind } from './resilience'
+import { sanitizeCountryCounts, type CountryCounts } from './engine/countryTally'
 
 /** Persistenter Zustand eines Torrents (überlebt Neustarts). */
 export interface TorrentRecord {
@@ -56,6 +57,10 @@ export interface Totals {
   day: string
   todayDownloaded: number
   todayUploaded: number
+  /** Kumulierte Peer-Verbindungen je Land (seit `countriesSince`) */
+  countries?: CountryCounts
+  /** Beginn der Länderzählung (erster Start damit oder letztes Zurücksetzen) */
+  countriesSince?: number
 }
 
 export function defaultSettings(downloadsDir: string): Settings {
@@ -264,9 +269,15 @@ export class Persistence {
         addedAt: Number.isFinite(r.addedAt) ? r.addedAt : Date.now()
       })
     }
+    const savedTotals = data?.totals as Partial<Totals> | undefined
+    const since = savedTotals?.countriesSince
     return {
       torrents,
-      totals: mergeTyped({ downloaded: 0, uploaded: 0, day: '', todayDownloaded: 0, todayUploaded: 0 }, data?.totals)
+      totals: {
+        ...mergeTyped({ downloaded: 0, uploaded: 0, day: '', todayDownloaded: 0, todayUploaded: 0 }, data?.totals),
+        countries: sanitizeCountryCounts(savedTotals?.countries),
+        countriesSince: typeof since === 'number' && Number.isFinite(since) && since > 0 ? since : Date.now()
+      }
     }
   }
 

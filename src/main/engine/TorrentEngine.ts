@@ -34,6 +34,7 @@ import { countBits, fileDownloaded, receivedInRange, type PieceLayout } from './
 import { fmtBytes, inTimeWindow } from './format'
 import { clientFromPeerId, peerLabel, tapWire } from './wireTap'
 import { blockUpload, enforce as enforceNoUpload } from './noUpload'
+import { CountryTally } from './countryTally'
 import { MAX_TORRENT_RETRIES, RateLimiter, classifyTorrentError, errCode, errMessage, retryDelay } from '../resilience'
 
 const MiB = 1024 * 1024
@@ -181,6 +182,8 @@ export class TorrentEngine {
   private tickCount = 0
   private geo: ((ip: string) => { country: string } | null) | null = null
   private geoCache = new Map<string, string | undefined>()
+  /** Kumulierte Verbindungen je Land (persistiert in session.json) */
+  private countryTally: CountryTally
   private restarting = false
   private syncing: Promise<void> | null = null
   /** Wird von der App alle 5 s gesetzt (app.getAppMetrics) */
@@ -199,6 +202,9 @@ export class TorrentEngine {
   ) {
     const session = persist.loadSession()
     this.totals = session.totals
+    this.totals.countries ??= {}
+    this.totals.countriesSince ??= Date.now()
+    this.countryTally = new CountryTally(this.totals.countries)
     for (const rec of session.torrents) this.live.set(rec.infoHash, this.newLive(rec))
   }
 
@@ -294,6 +300,7 @@ export class TorrentEngine {
         const mod: any = await import('geoip-lite')
         const lookup = mod.lookup ?? mod.default?.lookup
         this.geo = (ip: string) => lookup(ip)
+        this.countryTally.flush((ip) => this.country(ip))
         this.log({ cat: 'app', level: 'info', msg: 'GeoIP-Datenbank geladen' })
       } catch (err) {
         this.log({ cat: 'app', level: 'warn', msg: `GeoIP nicht verfügbar: ${(err as Error).message}` })
@@ -820,6 +827,8 @@ export class TorrentEngine {
       const peer = peerLabel(wire)
       const kind = wire.type ?? 'tcp'
       L('info', `Peer verbunden: ${peer} (${kind})`, 'net')
+      // Kumulierte Länderzählung: jede neue Verbindung genau einmal (Web-Seeds sind keine Peers)
+      if (kind !== 'webSeed') this.countryTally.record(wire.remoteAddress, this.geo ? (ip) => this.country(ip) : null)
       try {
         tapWire(wire, ih, lt.ctx, (e) => this.log(e), () => ({ wire: this.settings.log.wire, blocks: this.settings.log.wireBlocks }))
       } catch (err) {
@@ -1375,6 +1384,8 @@ export class TorrentEngine {
       logRate: this.bus.rate,
       utpAvailable: !!WebTorrent.UTP_SUPPORT,
       countries,
+      countryConnections: { ...this.countryTally.counts },
+      countryConnectionsSince: this.totals.countriesSince ?? Date.now(),
       proc: this.processStats,
       limits: {
         down: this.altLimits ? s.schedule.downloadLimit : s.downloadLimit,
@@ -1383,6 +1394,14 @@ export class TorrentEngine {
         noUpload: s.downloadOnly
       }
     }
+  }
+
+  resetCountryStats(): void {
+    this.countryTally.reset()
+    this.totals.countriesSince = Date.now()
+    this.log({ cat: 'app', level: 'info', msg: 'Länderstatistik (Verbindungen nach Land) zurückgesetzt' })
+    this.saveSession()
+    this.host.send('global', this.globalInfo())
   }
 
   private country(ip?: string): string | undefined {
