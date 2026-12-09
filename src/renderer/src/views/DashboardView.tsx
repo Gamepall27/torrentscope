@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react'
-import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { Bar, BarChart, CartesianGrid, Cell, LabelList, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { TorrentStatus } from '@shared/types'
 import { useApp } from '@/store/app'
 import { axisSpeed, bytes, countryName, dateTime, num, speed, STATUS_COLOR, STATUS_LABEL } from '@/lib/format'
 import { RangePicker, TimeChart, type RangeSec } from '@/components/TimeChart'
 import { Stat } from '@/components/ui'
+import { pieSlices, type PieSlice } from '@/lib/countryPie'
 
 export function DashboardView() {
   const history = useApp((s) => s.globalHistory)
@@ -14,7 +15,7 @@ export function DashboardView() {
   const last = history.at(-1)
 
   const countries = useMemo(() => countryRows(global?.countries, 9), [global?.countries])
-  const cumulative = useMemo(() => countryRows(global?.countryConnections, 14), [global?.countryConnections])
+  const cumulative = useMemo(() => pieSlices(global?.countryConnections), [global?.countryConnections])
   const cumulativeTotal = useMemo(
     () => Object.values(global?.countryConnections ?? {}).reduce((a, n) => a + n, 0),
     [global?.countryConnections]
@@ -131,7 +132,7 @@ export function DashboardView() {
             erneut, zählt das als weitere Verbindung. Web-Seeds werden nicht gezählt. Die Zählung bleibt über Neustarts erhalten.
           </div>
           {cumulative.length ? (
-            <CountryBars rows={cumulative} unit="Verbindungen" color="#00a888" />
+            <CountryPie slices={cumulative} total={cumulativeTotal} />
           ) : (
             <div className="py-10 text-center text-[13px] text-muted">Noch keine Verbindungen gezählt.</div>
           )}
@@ -205,6 +206,73 @@ function CountryBars({ rows, unit, color = '#338ced' }: { rows: CountryRow[]; un
           </Bar>
         </BarChart>
       </ResponsiveContainer>
+    </div>
+  )
+}
+
+const PIE_COLORS = ['#338ced', '#00a888', '#e76624', '#9887ef', '#d28e05', '#e0559b', '#3fb8d4', '#7bb33b', '#c9a227']
+const OTHER_COLOR = '#5c5c5c'
+
+function sliceLabel(s: PieSlice): string {
+  return s.code === 'other' ? `Andere (${s.countries} Länder)` : countryName(s.code)
+}
+
+const pct1 = (share: number) => `${num(share * 100, share < 0.1 ? 1 : 0)} %`
+
+function CountryPie({ slices, total }: { slices: PieSlice[]; total: number }) {
+  const data = slices.map((s, i) => ({
+    ...s,
+    label: sliceLabel(s),
+    color: s.code === 'other' ? OTHER_COLOR : PIE_COLORS[i % PIE_COLORS.length]
+  }))
+  return (
+    <div className="flex items-center gap-6">
+      <div className="relative h-[240px] w-[240px] shrink-0">
+        <ResponsiveContainer width="100%" height="100%">
+          <PieChart>
+            <Pie
+              data={data}
+              dataKey="n"
+              nameKey="label"
+              innerRadius={62}
+              outerRadius={112}
+              paddingAngle={data.length > 1 ? 1 : 0}
+              stroke="none"
+              startAngle={90}
+              endAngle={-270}
+              isAnimationActive={false}
+            >
+              {data.map((d) => (
+                <Cell key={d.code} fill={d.color} />
+              ))}
+            </Pie>
+            <Tooltip
+              content={({ active, payload }) =>
+                active && payload?.length ? (
+                  <div className="rounded-md border border-white/10 bg-surface-2 px-3 py-2 text-xs shadow-xl">
+                    {String(payload[0].payload.label)}: <span className="tnum">{num(Number(payload[0].value))}</span> Verbindungen (
+                    {pct1(Number(payload[0].payload.share))})
+                  </div>
+                ) : null
+              }
+            />
+          </PieChart>
+        </ResponsiveContainer>
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+          <div className="tnum text-xl font-semibold">{num(total)}</div>
+          <div className="text-xs text-muted">Verbindungen</div>
+        </div>
+      </div>
+      <ul className="grid min-w-0 flex-1 grid-cols-[auto_1fr_auto_auto] items-center gap-x-3 gap-y-1.5 text-[13px]">
+        {data.map((d) => (
+          <li key={d.code} className="contents">
+            <span className="inline-block h-2.5 w-2.5 rounded-sm" style={{ background: d.color }} />
+            <span className="truncate">{d.label}</span>
+            <span className="tnum text-right">{num(d.n)}</span>
+            <span className="tnum w-14 text-right text-muted">{pct1(d.share)}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }
