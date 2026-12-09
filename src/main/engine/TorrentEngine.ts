@@ -63,6 +63,8 @@ const STALL_RESTART_GAP_MS = 15 * 60_000
 const HEALTHY_MS = 2 * 60_000
 
 const HISTORY_LEN = 3600
+/** Sekunden, über die die Upload-Geschwindigkeit gemittelt wird (wie WebTorrents eigene Messung) */
+const UP_WINDOW = 5
 const REASON_LABEL: Record<DiskOpInfo['reason'], string> = {
   download: 'Download',
   upload: 'Upload',
@@ -96,6 +98,14 @@ interface Live {
   awaitingSelection: boolean
   lastRecv: number
   lastSent: number
+  /**
+   * Hochgeladene Dateidaten (Pieces) seit dem Start. WebTorrents `torrent.uploaded` zählt dagegen jedes
+   * ausgehende Byte inklusive Protokoll (Anfragen, have, PEX, Metadaten) und ist deshalb auch dann
+   * nicht 0, wenn keinerlei Daten weitergegeben werden.
+   */
+  dataSent: number
+  /** Hochgeladene Dateidaten der letzten Sekunden, für die Upload-Geschwindigkeit */
+  upWindow: number[]
   stopping: Promise<void> | null
   /** Abschluss nach Neuprüfung: keine erneute Fertig-Meldung */
   silentDone?: number
@@ -392,6 +402,8 @@ export class TorrentEngine {
       awaitingSelection: !!rec.selectAfterMetadata,
       lastRecv: 0,
       lastSent: 0,
+      dataSent: 0,
+      upWindow: [],
       stopping: null
     }
     lt.ctx = this.newContext(lt)
@@ -610,6 +622,8 @@ export class TorrentEngine {
       lt.torrent = t
       lt.lastRecv = 0
       lt.lastSent = 0
+      lt.dataSent = 0
+      lt.upWindow = []
       lt.startedAt = Date.now()
       lt.lastProgressAt = Date.now()
       lt.verifiedCount = 0
@@ -844,6 +858,10 @@ export class TorrentEngine {
           this.internalError('Upload-Sperre', err)
         }
       }
+      // Nur Dateidaten als Upload zählen (bittorrent-protocol meldet 'upload' ausschließlich für gesendete Pieces)
+      wire.on('upload', (n: number) => {
+        if (lt.torrent === t) lt.dataSent += n
+      })
       wire.once('close', () => L('info', `Peer getrennt: ${peer} · ↓ ${fmtBytes(wire.downloaded)} ↑ ${fmtBytes(wire.uploaded)}`, 'net'))
     })
   }
@@ -1165,13 +1183,21 @@ export class TorrentEngine {
   // Sekündlicher Takt: Statistik, Verlauf, Regeln
   // ======================================================================
 
+  /** Upload-Geschwindigkeit der Dateidaten (gleitend über die letzten Sekunden) */
+  private dataUpSpeed(lt: Live): number {
+    const w = lt.upWindow
+    return w.length ? w.reduce((a, b) => a + b, 0) / w.length : 0
+  }
+
   private accountTransfer(lt: Live): { dRecv: number; dSent: number } {
     const t = lt.torrent
     if (!t) return { dRecv: 0, dSent: 0 }
     const dRecv = Math.max(0, t.received - lt.lastRecv)
-    const dSent = Math.max(0, t.uploaded - lt.lastSent)
+    const dSent = Math.max(0, lt.dataSent - lt.lastSent)
     lt.lastRecv = t.received
-    lt.lastSent = t.uploaded
+    lt.lastSent = lt.dataSent
+    lt.upWindow.push(dSent)
+    if (lt.upWindow.length > UP_WINDOW) lt.upWindow.shift()
     lt.rec.downloadedTotal += dRecv
     lt.rec.uploadedTotal += dSent
     const day = new Date().toISOString().slice(0, 10)
@@ -1237,7 +1263,7 @@ export class TorrentEngine {
       const s: StatSample = {
         t: now,
         down: t ? t.downloadSpeed : 0,
-        up: t ? t.uploadSpeed : 0,
+        up: t ? this.dataUpSpeed(lt) : 0,
         peers: t ? t.numPeers : 0,
         diskRead: di.bytesRead,
         diskWrite: di.bytesWritten,
@@ -1480,7 +1506,7 @@ export class TorrentEngine {
       wanted,
       length: rec.length ?? t?.length ?? 0,
       downloadSpeed: down,
-      uploadSpeed: t ? t.uploadSpeed : 0,
+      uploadSpeed: t ? this.dataUpSpeed(lt) : 0,
       ratio: rec.uploadedTotal / (rec.downloadedTotal || wanted || 1),
       eta: remaining <= 0 ? 0 : down > 0 ? (remaining / down) * 1000 : Infinity,
       numPeers: t ? t.numPeers : 0,
