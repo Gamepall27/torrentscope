@@ -226,7 +226,7 @@ export interface GlobalInfo {
   logRate: number
   utpAvailable: boolean
   countries: Record<string, number>
-  limits: { down: number; up: number; alt: boolean }
+  limits: { down: number; up: number; alt: boolean; noUpload?: boolean }
   /** Ressourcenverbrauch von Torrentscope selbst */
   proc?: ProcessStats
 }
@@ -321,6 +321,11 @@ export interface Settings {
   extraTrackers: string[]
   /** Nach Abschluss alle Pieces noch einmal von der Platte lesen und prüfen */
   verifyOnComplete: boolean
+  /**
+   * Nur herunterladen: keine Pieces an andere Peers ausliefern und fertige Torrents nicht seeden.
+   * Die eigene IP bleibt im Schwarm sichtbar (Tracker, DHT, Verbindungen).
+   */
+  downloadOnly: boolean
   /** 0 = aus */
   seedRatioLimit: number
   /** Minuten, 0 = aus */

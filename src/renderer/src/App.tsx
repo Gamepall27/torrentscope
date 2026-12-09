@@ -227,7 +227,11 @@ function StatusBar() {
       </span>
       <span className="inline-flex items-center gap-1.5">
         <ArrowUp size={12} className="text-s-up" /> {speed(last?.up) === '–' ? '0 B/s' : speed(last?.up)}
-        {g?.limits.up ? <span className="text-[11px]">({num(g.limits.up)} KiB/s)</span> : null}
+        {g?.limits.noUpload ? (
+          <span className="text-[11px]" title="Nur herunterladen: kein Upload an andere Peers">(gesperrt)</span>
+        ) : g?.limits.up ? (
+          <span className="text-[11px]">({num(g.limits.up)} KiB/s)</span>
+        ) : null}
       </span>
       {g?.limits.alt && <span className="text-warning">Zeitplan-Limit aktiv</span>}
       <span className="inline-flex items-center gap-1.5">

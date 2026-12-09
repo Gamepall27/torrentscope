@@ -64,11 +64,24 @@ export function SettingsView() {
           </Section>
 
           <Section title="Bandbreite">
+            <Toggle
+              checked={s.downloadOnly}
+              onChange={(v) => up('downloadOnly', v)}
+              label="Nur herunterladen (kein Upload, kein Seeden)"
+              hint="Liefert keine Daten an andere Peers aus und pausiert Torrents, sobald sie fertig sind."
+            />
+            {s.downloadOnly && (
+              <p className="-mt-1 rounded-md border border-warning/30 bg-warning/10 p-2 text-xs text-warning">
+                Downloads können deutlich langsamer werden: Viele Peers bevorzugen Partner, die selbst etwas zurückgeben, private Tracker
+                können das Konto sperren. Deine IP-Adresse bleibt trotzdem im Schwarm sichtbar (Tracker, DHT und die Peers, mit denen
+                du verbunden bist), denn zum Herunterladen musst du dich verbinden.
+              </p>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <Field label="Download-Limit (KiB/s, 0 = unbegrenzt)">
                 <NumInput value={s.downloadLimit} onChange={(v) => up('downloadLimit', v)} />
               </Field>
-              <Field label="Upload-Limit (KiB/s, 0 = unbegrenzt)">
+              <Field label={s.downloadOnly ? 'Upload-Limit (wirkungslos, Upload gesperrt)' : 'Upload-Limit (KiB/s, 0 = unbegrenzt)'}>
                 <NumInput value={s.uploadLimit} onChange={(v) => up('uploadLimit', v)} />
               </Field>
             </div>
