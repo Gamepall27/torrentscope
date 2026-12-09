@@ -53,7 +53,7 @@ export function DashboardView() {
         <Stat
           label="Bandbreitenlimit"
           value={global?.limits.down ? `${num(global.limits.down)} KiB/s` : 'unbegrenzt'}
-          sub={`Upload ${global?.limits.up ? `${num(global.limits.up)} KiB/s` : 'unbegrenzt'}${global?.limits.alt ? ' · Zeitplan aktiv' : ''}`}
+          sub={`Upload ${global?.limits.noUpload ? 'gesperrt (nur herunterladen)' : global?.limits.up ? `${num(global.limits.up)} KiB/s` : 'unbegrenzt'}${global?.limits.alt ? ' · Zeitplan aktiv' : ''}`}
         />
         <Stat
           label="Torrentscope selbst"

@@ -33,6 +33,7 @@ import { DiskContext, createInstrumentedStore } from './InstrumentedStore'
 import { countBits, fileDownloaded, receivedInRange, type PieceLayout } from './bits'
 import { fmtBytes, inTimeWindow } from './format'
 import { clientFromPeerId, peerLabel, tapWire } from './wireTap'
+import { blockUpload, enforce as enforceNoUpload } from './noUpload'
 import { MAX_TORRENT_RETRIES, RateLimiter, classifyTorrentError, errCode, errMessage, retryDelay } from '../resilience'
 
 const MiB = 1024 * 1024
@@ -824,6 +825,16 @@ export class TorrentEngine {
       } catch (err) {
         this.internalError('Protokoll-Mitschnitt', err)
       }
+      // „Nur herunterladen“: Peer bleibt gechokt, es werden keine Pieces ausgeliefert.
+      // Erst nach tapWire anwenden, damit die Sperre außen liegt: unterdrückte unchoke/piece-Aufrufe
+      // erreichen den Mitschnitt nicht, echte choke/reject-Nachrichten werden weiter geloggt.
+      if (kind !== 'webSeed') {
+        try {
+          blockUpload(wire, () => this.settings.downloadOnly)
+        } catch (err) {
+          this.internalError('Upload-Sperre', err)
+        }
+      }
       wire.once('close', () => L('info', `Peer getrennt: ${peer} · ↓ ${fmtBytes(wire.downloaded)} ↑ ${fmtBytes(wire.uploaded)}`, 'net'))
     })
   }
@@ -1099,14 +1110,17 @@ export class TorrentEngine {
   }
 
   private checkSeedGoals(lt: Live): void {
-    const { seedRatioLimit, seedTimeLimit } = this.settings
+    const { seedRatioLimit, seedTimeLimit, downloadOnly } = this.settings
     const rec = lt.rec
     if (!lt.torrent || !this.isComplete(lt) || rec.userPaused) return
+    // Prüfung nach Abschluss erst abwarten, sonst würde sie durch die Pause abgebrochen
+    if (lt.checking || lt.verifyAfterDone) return
     const size = rec.wanted || rec.length || 1
     const ratio = rec.uploadedTotal / size
     const seedMin = rec.seedingSince ? (Date.now() - rec.seedingSince) / 60_000 : 0
     let reason: string | null = null
-    if (seedRatioLimit > 0 && ratio >= seedRatioLimit) reason = `Seed-Ziel erreicht (Ratio ${ratio.toFixed(2)})`
+    if (downloadOnly) reason = 'Fertig – nicht geseedet (Nur herunterladen)'
+    else if (seedRatioLimit > 0 && ratio >= seedRatioLimit) reason = `Seed-Ziel erreicht (Ratio ${ratio.toFixed(2)})`
     else if (seedTimeLimit > 0 && seedMin >= seedTimeLimit) reason = `Seed-Ziel erreicht (${Math.round(seedMin)} min)`
     if (reason) {
       rec.userPaused = true
@@ -1365,7 +1379,8 @@ export class TorrentEngine {
       limits: {
         down: this.altLimits ? s.schedule.downloadLimit : s.downloadLimit,
         up: this.altLimits ? s.schedule.uploadLimit : s.uploadLimit,
-        alt: this.altLimits
+        alt: this.altLimits,
+        noUpload: s.downloadOnly
       }
     }
   }
@@ -1947,10 +1962,33 @@ export class TorrentEngine {
     if (prev.torrentPort !== next.torrentPort) this.portOverride = null
     if (netChanged) await this.restartClient()
     else this.applyLimits()
+    if (prev.downloadOnly !== next.downloadOnly) this.onDownloadOnlyChanged(next.downloadOnly)
     if (prev.storeCacheSlots !== next.storeCacheSlots) {
       this.log({ cat: 'app', level: 'info', msg: 'RAM-Cache geändert, gilt für neu gestartete Torrents' })
     }
     this.reconcile()
+  }
+
+  /** Schalter „Nur herunterladen“ wirkt sofort auf alle bestehenden Verbindungen */
+  private onDownloadOnlyChanged(on: boolean): void {
+    this.log({
+      cat: 'app',
+      level: 'info',
+      msg: on
+        ? 'Nur herunterladen: Upload an andere Peers gesperrt, fertige Torrents werden nicht geseedet'
+        : 'Nur herunterladen aus: Upload an andere Peers wieder erlaubt'
+    })
+    if (!on) return
+    for (const lt of this.live.values()) {
+      for (const wire of lt.torrent?.wires ?? []) {
+        if (wire.type === 'webSeed') continue
+        try {
+          enforceNoUpload(wire)
+        } catch (err) {
+          this.internalError('Upload-Sperre', err)
+        }
+      }
+    }
   }
 
   private async restartClient(reason = 'Netzwerkeinstellungen geändert'): Promise<void> {
