@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { loadPref, savePref } from '@/lib/prefs'
+import { LOG_BUFFER_MAX, clampLogBuffer } from '@shared/types'
 import type {
   GlobalInfo,
   InspectedTorrent,
@@ -108,12 +109,12 @@ export const useApp = create<AppState>((set, get) => ({
 }))
 
 // ---------------------------------------------------------------------------
-// Log-Puffer: bewusst außerhalb von React-State (kann 200.000+ Einträge halten)
+// Log-Puffer: bewusst außerhalb von React-State (höchstens LOG_BUFFER_MAX Einträge)
 // ---------------------------------------------------------------------------
 
 export const logStore = {
   entries: [] as LogEntry[],
-  capacity: 200_000,
+  capacity: LOG_BUFFER_MAX,
   received: 0
 }
 
@@ -149,8 +150,8 @@ export async function initApp(): Promise<void> {
   })
 
   const init = await api.getInitialState()
-  logStore.capacity = init.settings.log.bufferSize
-  logStore.entries = await api.getLogs({ limit: init.settings.log.bufferSize })
+  logStore.capacity = clampLogBuffer(init.settings.log.bufferSize)
+  logStore.entries = await api.getLogs({ limit: logStore.capacity })
   const gh = await api.getHistory(null)
   st({
     ready: true,
@@ -191,7 +192,7 @@ export async function initApp(): Promise<void> {
   api.on('global', (global) => st({ global }))
   api.on('logs', appendLogs)
   api.on('settings-changed', (settings) => {
-    logStore.capacity = settings.log.bufferSize
+    logStore.capacity = clampLogBuffer(settings.log.bufferSize)
     st({ settings })
   })
   api.on('toast', (t) => useApp.getState().toast(t))
@@ -234,24 +235,50 @@ export async function loadTorrentHistory(ih: string): Promise<void> {
   useApp.setState({ torrentHistory: { ...s.torrentHistory, [ih]: [...hist, ...live.filter((x) => x.t > lastT)].slice(-HISTORY) } })
 }
 
+let chimeUrl: string | null = null
+
+/**
+ * Dreiklang als WAV im Speicher erzeugen. Früher wurde dafür bei jedem fertigen Torrent ein
+ * neuer AudioContext angelegt – das öffnet unter Windows das Audiogerät synchron und hat die
+ * Oberfläche gemessen ~0,7 s eingefroren. Ein <audio>-Element spielt asynchron ab.
+ */
+export function chimeWav(rate = 22050): Uint8Array {
+  const notes = [660, 880, 1320]
+  const len = Math.ceil(rate * (0.24 + 0.4))
+  const pcm = new Int16Array(len)
+  notes.forEach((f, n) => {
+    const start = Math.floor(n * 0.12 * rate)
+    for (let i = 0; i < 0.4 * rate && start + i < len; i++) {
+      const t = i / rate
+      // Hüllkurve wie zuvor: 20 ms Anstieg auf 0,15, dann exponentiell bis 0,35 s abklingen
+      const env = t < 0.02 ? 0.15 * (t / 0.02) : t < 0.35 ? 0.15 * Math.pow(0.0001 / 0.15, (t - 0.02) / 0.33) : 0
+      pcm[start + i] = Math.max(-32768, Math.min(32767, pcm[start + i] + Math.sin(2 * Math.PI * f * t) * env * 32767))
+    }
+  })
+  const out = new Uint8Array(44 + pcm.byteLength)
+  const v = new DataView(out.buffer)
+  const str = (o: number, x: string) => [...x].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)))
+  str(0, 'RIFF')
+  v.setUint32(4, 36 + pcm.byteLength, true)
+  str(8, 'WAVE')
+  str(12, 'fmt ')
+  v.setUint32(16, 16, true)
+  v.setUint16(20, 1, true)
+  v.setUint16(22, 1, true)
+  v.setUint32(24, rate, true)
+  v.setUint32(28, rate * 2, true)
+  v.setUint16(32, 2, true)
+  v.setUint16(34, 16, true)
+  str(36, 'data')
+  v.setUint32(40, pcm.byteLength, true)
+  out.set(new Uint8Array(pcm.buffer), 44)
+  return out
+}
+
 function playChime(): void {
   try {
-    const ctx = new AudioContext()
-    const notes = [660, 880, 1320]
-    notes.forEach((f, i) => {
-      const o = ctx.createOscillator()
-      const g = ctx.createGain()
-      o.type = 'sine'
-      o.frequency.value = f
-      const t = ctx.currentTime + i * 0.12
-      g.gain.setValueAtTime(0.0001, t)
-      g.gain.exponentialRampToValueAtTime(0.15, t + 0.02)
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35)
-      o.connect(g).connect(ctx.destination)
-      o.start(t)
-      o.stop(t + 0.4)
-    })
-    setTimeout(() => void ctx.close(), 1500)
+    chimeUrl ??= URL.createObjectURL(new Blob([chimeWav() as BlobPart], { type: 'audio/wav' }))
+    void new Audio(chimeUrl).play().catch(() => {})
   } catch {
     /* kein Audio */
   }

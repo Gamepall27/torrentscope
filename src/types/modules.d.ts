@@ -27,3 +27,7 @@ declare module 'create-torrent' {
 declare module 'geoip-lite' {
   export function lookup(ip: string): { country: string; city?: string } | null
 }
+declare module 'bittorrent-protocol' {
+  const Wire: any
+  export default Wire
+}

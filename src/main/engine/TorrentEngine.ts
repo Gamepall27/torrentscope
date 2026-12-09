@@ -35,6 +35,10 @@ import { fmtBytes, inTimeWindow } from './format'
 import { clientFromPeerId, peerLabel, tapWire } from './wireTap'
 import { blockUpload, enforce as enforceNoUpload } from './noUpload'
 import { CountryTally } from './countryTally'
+import { createRarestPicker } from './pieceSelect'
+import { installFastMse } from './fastMse'
+import { coalesceWrites } from './coalesceWrites'
+import { isPortError, pickPort } from './portPicker'
 import { MAX_TORRENT_RETRIES, RateLimiter, classifyTorrentError, errCode, errMessage, retryDelay } from '../resilience'
 
 const MiB = 1024 * 1024
@@ -252,6 +256,7 @@ export class TorrentEngine {
   // ======================================================================
 
   async init(): Promise<void> {
+    await this.choosePort()
     this.createClient()
     // Metadaten gespeicherter Torrents laden (für Dateiliste im pausierten Zustand)
     for (const lt of this.live.values()) {
@@ -318,7 +323,22 @@ export class TorrentEngine {
     }, 2500)
   }
 
+  /**
+   * Ohne fest eingestellten Port einen wählen, der für TCP und UDP frei ist (siehe portPicker.ts).
+   * Ein einmal gewählter Port bleibt bis zum nächsten Portfehler oder einer Einstellungsänderung.
+   */
+  private async choosePort(): Promise<void> {
+    if ((this.portOverride ?? (this.settings.torrentPort || 0)) !== 0) return
+    try {
+      const port = await pickPort()
+      if (port) this.portOverride = port
+    } catch {
+      /* dann wählt das Betriebssystem */
+    }
+  }
+
   private createClient(): void {
+    installFastMse()
     const s = this.settings
     const port = this.portOverride ?? (s.torrentPort || 0)
     this.client = new WebTorrent({
@@ -338,9 +358,8 @@ export class TorrentEngine {
     const client = this.client
     // WebTorrent zerstört den Client bei jedem 'error' – der Watchdog in tick() startet ihn neu
     client.on('error', this.guard('Client-Fehler', (err: Error) => {
-      const code = errCode(err)
       this.log({ cat: 'app', level: 'error', msg: `Client-Fehler: ${err.message} – Client wird neu gestartet` })
-      if (code === 'EADDRINUSE' || code === 'EACCES') {
+      if (isPortError(err)) {
         this.portOverride = 0
         this.log({ cat: 'net', level: 'warn', msg: `Port ${port} ist belegt oder gesperrt – weiche auf einen freien Port aus` })
         this.host.send('toast', { kind: 'warn', text: `Port ${port} ist belegt – Torrentscope nutzt vorübergehend einen freien Port` })
@@ -843,6 +862,12 @@ export class TorrentEngine {
       L('info', `Peer verbunden: ${peer} (${kind})`, 'net')
       // Kumulierte Länderzählung: jede neue Verbindung genau einmal (Web-Seeds sind keine Peers)
       if (kind !== 'webSeed') this.countryTally.record(wire.remoteAddress, this.geo ? (ip) => this.country(ip) : null)
+      // Protokollnachrichten pro Durchlauf gebündelt in den Socket schreiben (siehe coalesceWrites.ts)
+      try {
+        for (const p of t._peers?.values?.() ?? []) if (p.wire === wire) coalesceWrites(p.conn)
+      } catch {
+        /* optional */
+      }
       try {
         tapWire(wire, ih, lt.ctx, (e) => this.log(e), () => ({ wire: this.settings.log.wire, blocks: this.settings.log.wireBlocks }))
       } catch (err) {
@@ -873,45 +898,16 @@ export class TorrentEngine {
    * gar nicht erst zustande, wird hier sofort auf TCP umgeschaltet.
    */
   /**
-   * WebTorrents „Rarest First“ sucht für jeden empfangenen Block per getRarestPiece über
-   * alle Pieces – auch über bereits vorhandene, die _request sofort ablehnt – und wiederholt
-   * das für jedes abgelehnte Piece (O(n²)). Vorhandene Pieces werden hier vorab per Bitfield
-   * aussortiert; die Auswahl bleibt identisch, nur ohne die nutzlosen Durchläufe.
+   * WebTorrents „Rarest First“ durchsucht für jeden empfangenen Block alle Pieces und wiederholt
+   * das für jedes abgelehnte Piece (O(n²)). Ersatz siehe `pieceSelect.ts`: gleiche Auswahl,
+   * aber nur ein Durchlauf über die fehlenden Pieces pro Auswahlschleife.
    */
   private fastPieceSelection(t: any): void {
     const rm = t?._rarityMap
     if (!rm || rm.__fast || typeof rm.getRarestPiece !== 'function' || !Array.isArray(rm._pieces)) return
-    // Liste der noch fehlenden Pieces – nach jedem verifizierten Piece (und spätestens alle 2 s) neu
-    let missing: number[] | null = null
-    let builtAt = 0
-    t.on('verified', () => (missing = null))
-    rm.getRarestPiece = (filter?: (i: number) => boolean): number => {
-      const bf = t.bitfield
-      const avail: number[] = rm._pieces
-      if (!bf || !avail) return -1
-      const now = Date.now()
-      if (!missing || now - builtAt > 2000) {
-        const n = avail.length
-        const out: number[] = []
-        for (let i = 0; i < n; i++) if (!bf.get(i)) out.push(i)
-        missing = out
-        builtAt = now
-      }
-      // Gleiche Semantik wie das Original: geringste Verfügbarkeit, bei Gleichstand zufällig
-      let candidates: number[] = []
-      let min = Infinity
-      for (const i of missing) {
-        if (bf.get(i)) continue
-        if (filter && !filter(i)) continue
-        const a = avail[i]
-        if (a === min) candidates.push(i)
-        else if (a < min) {
-          candidates = [i]
-          min = a
-        }
-      }
-      return candidates.length ? candidates[(Math.random() * candidates.length) | 0] : -1
-    }
+    const picker = createRarestPicker({ bitfield: () => t.bitfield, availability: () => rm._pieces })
+    t.on('verified', () => picker.invalidate())
+    rm.getRarestPiece = (filter?: (i: number) => boolean): number => picker.pick(filter)
     rm.__fast = true
   }
 
@@ -2060,12 +2056,14 @@ export class TorrentEngine {
           res()
         }
       })
+      await this.choosePort()
       try {
         this.createClient()
       } catch (err) {
         // z. B. ungültiger Port: auf zufälligen Port ausweichen
         this.log({ cat: 'app', level: 'error', msg: `Client-Start fehlgeschlagen: ${errMessage(err)} – versuche zufälligen Port` })
         this.portOverride = 0
+        await this.choosePort()
         this.createClient()
       }
     } catch (err) {

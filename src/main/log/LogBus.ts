@@ -1,11 +1,11 @@
 import { createWriteStream, mkdirSync, readdirSync, statSync, unlinkSync, type WriteStream } from 'node:fs'
 import { join } from 'node:path'
-import type { LogCategory, LogEntry, LogLevel, LogQuery } from '../../shared/types'
+import { LOG_BUFFER_MAX, type LogCategory, type LogEntry, type LogLevel, type LogQuery } from '../../shared/types'
 
 const LEVEL_RANK: Record<LogLevel, number> = { debug: 0, info: 1, warn: 2, error: 3 }
 const MAX_FILE_BYTES = 100 * 1024 * 1024
-/** Höchstens so viele Einträge pro Batch an die UI – der Rest bleibt im Puffer und in der Datei. */
-const MAX_BATCH = 25_000
+/** Höchstens so viele Einträge pro Batch an die UI – mehr hält die Oberfläche ohnehin nicht, der Rest steht in der Datei. */
+const MAX_BATCH = LOG_BUFFER_MAX
 /** Nach einem Schreibfehler der Logdatei so lange warten, bevor es erneut versucht wird */
 const SINK_RETRY_MS = 5 * 60_000
 
@@ -17,6 +17,11 @@ export interface LogBusOptions {
   onFlush?: (batch: LogEntry[], dropped: number) => void
   fileDir?: string | null
   retainDays?: number
+}
+
+/** Puffergröße: höchstens LOG_BUFFER_MAX Einträge (große Puffer kosten RAM und machen Abfragen/IPC teuer) */
+function clampCapacity(capacity: number): number {
+  return Number.isFinite(capacity) && capacity >= 1 ? Math.min(LOG_BUFFER_MAX, Math.floor(capacity)) : LOG_BUFFER_MAX
 }
 
 /** Zeitstempel mit Sub-Millisekunden-Auflösung */
@@ -52,7 +57,7 @@ export class LogBus {
   fileWrites = 0
 
   constructor(private opts: LogBusOptions) {
-    this.ring = new Array(Math.max(1, opts.capacity || 200_000))
+    this.ring = new Array(clampCapacity(opts.capacity))
     this.fileDir = opts.fileDir ?? null
     this.retainDays = opts.retainDays ?? 7
     if (opts.onFlush) {
@@ -89,7 +94,7 @@ export class LogBus {
   }
 
   setCapacity(capacity: number): void {
-    capacity = Number.isFinite(capacity) ? Math.min(5_000_000, Math.max(1, Math.floor(capacity))) : 200_000
+    capacity = clampCapacity(capacity)
     if (capacity === this.ring.length) return
     const entries = this.toArray().slice(-capacity)
     this.ring = new Array(capacity)

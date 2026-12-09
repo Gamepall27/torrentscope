@@ -366,6 +366,16 @@ export const DEFAULT_EXTRA_TRACKERS = [
   'udp://explodie.org:6969/announce'
 ]
 
+/** Höchstzahl der Log-Einträge im Speicher (Ringpuffer in Main und Oberfläche). Die Logdatei enthält weiterhin alles. */
+export const LOG_BUFFER_MAX = 5000
+export const LOG_BUFFER_MIN = 500
+
+/** Begrenzt die Größe des Log-Puffers auf LOG_BUFFER_MIN … LOG_BUFFER_MAX */
+export function clampLogBuffer(n: unknown): number {
+  const v = typeof n === 'number' && Number.isFinite(n) ? Math.floor(n) : LOG_BUFFER_MAX
+  return Math.min(LOG_BUFFER_MAX, Math.max(LOG_BUFFER_MIN, v))
+}
+
 export const DEFAULT_CATEGORIES = ['Filme', 'Serien', 'Musik', 'Software', 'Linux-ISOs', 'Sonstiges']
 
 // ---------- Events Main → Renderer ----------
