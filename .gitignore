@@ -1,0 +1,30 @@
+# Abhängigkeiten
+node_modules/
+
+# Build-Ausgaben
+out/
+dist/
+dist-electron/
+release/
+.vite/
+coverage/
+
+# Lokale Electron-Nutzerdaten (Cache, Sitzungen, Einstellungen)
+.userdata/
+
+# Logs
+*.log
+npm-debug.log*
+
+# Umgebungsvariablen / lokale Geheimnisse
+.env
+.env.*
+
+# Lokale Torrent-Dateien und Downloads
+*.torrent
+
+# IDE / Betriebssystem
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store

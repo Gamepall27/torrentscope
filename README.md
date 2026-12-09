@@ -1,0 +1,73 @@
+# Torrentscope
+
+Torrent-Client für Windows (Electron + React + WebTorrent) mit Live-Graphen und einem Mitschnitt **jedes einzelnen Lese- und Schreibvorgangs auf der Platte**.
+
+## Starten
+
+```powershell
+npm install
+node node_modules/electron/install.js   # nur nötig, wenn npm Installationsskripte blockiert
+npm run dev                             # Entwicklungsmodus
+npm run build; npm start                # Produktions-Build starten
+npm test                                # Unit-Tests
+npm run typecheck
+```
+
+Für ein separates Datenverzeichnis (z. B. zum Testen): `$env:TORRENTSCOPE_USERDATA = "C:\pfad"; npm run dev`.
+
+## Installer bauen
+
+```powershell
+npm run dist        # → release\Torrentscope-Setup-<version>.exe (NSIS, x64)
+npm run dist:dir    # nur entpackt → release\win-unpacked\Torrentscope.exe
+```
+
+- Konfiguration: `electron-builder.yml`, Icon wird von `scripts/make-icon.mjs` erzeugt (`build/icon.ico`).
+- Der Installer fragt nach dem Zielordner, legt Desktop- und Startmenü-Verknüpfung an und registriert Torrentscope für `.torrent`-Dateien. `build/installer.nsh` merkt sich dabei den vorherigen Handler (z. B. uTorrent) und stellt ihn beim Deinstallieren wieder her. Für `magnet:`-Links gibt es in den Einstellungen einen eigenen Button.
+- Die Benutzerdaten unter `%APPDATA%\Torrentscope` bleiben beim Deinstallieren erhalten.
+- **Lange Pfade:** NSIS kann keine Pfade über 260 Zeichen öffnen. Liegt das Projekt sehr tief, vorher per `subst T: <Projektordner>` auf ein Laufwerk legen und von `T:\` aus bauen.
+- Der Installer ist nicht signiert, deshalb zeigt Windows SmartScreen beim ersten Start eine Warnung („Weitere Informationen“ → „Trotzdem ausführen“).
+
+## Wie der Disk-Mitschnitt funktioniert
+
+`src/main/engine/InstrumentedStore.ts` ersetzt den Chunk-Store von WebTorrent und protokolliert jeden `put` (Schreiben) und `get` (Lesen) mit Piece, Offset, Länge, betroffenen Dateien inklusive Datei-Offset, Dauer und Grund:
+
+| Grund | Woran er erkannt wird |
+|---|---|
+| Download | jeder verifizierte Piece-Schreibvorgang |
+| Upload | eingehender `request` eines Peers (über `wireTap.ts`), inklusive Peer-Adresse |
+| Hash-Prüfung | `torrent._verifyPiece` ist gerade aktiv (Fortsetzen/Neuprüfung) |
+| Stream/Vorschau | alle übrigen Lesezugriffe (Vorschau-Server, Dateistreams) |
+
+Der RAM-Cache ist standardmäßig aus (`storeCacheSlots = 0`), damit wirklich jeder Lesevorgang auf der Platte landet und geloggt wird.
+
+Alle Logs laufen durch `LogBus`: ein Ringpuffer mit 200.000 Einträgen, gebündelte Weitergabe an die UI alle 250 ms und eine NDJSON-Datei mit Rotation unter `%APPDATA%\Torrentscope\logs`. Die Datei wird ebenfalls gebündelt geschrieben (ein `write` pro 250 ms).
+
+## Leistung und Datensicherheit
+
+Korrekturen an WebTorrents Verhalten (alle in `TorrentEngine.ts`, ohne die Bibliothek zu verändern):
+
+- **Piece-Auswahl (`fastPieceSelection`):** WebTorrents „Rarest First“ durchsucht für jeden empfangenen Block alle Pieces, auch vorhandene, und das wiederholt (O(n²)). Ersetzt durch eine Suche nur über fehlende Pieces mit derselben Auswahl-Logik. Lokal gemessen: Main-CPU pro 129-MB-Download von 9 s auf 3,3 s, Durchsatz von 13 auf 31 MB/s.
+- **uTP-Rückfall (`fastUtpFallback`):** Kommt eine uTP-Verbindung nicht zustande, wird sofort per TCP verbunden. Ohne diese Korrektur wartet WebTorrent drei Wiederholungen ab (gemessen ~45 s pro Peer ohne uTP).
+- **Gesicherter Fortschritt (`syncProgress`):** Alle 15 s wird das Bitfield kopiert, danach werden die seither beschriebenen Dateien per `fsync` geschrieben. Erst dann gilt die Kopie als gesichert (`syncedBitfield`). Nach Absturz oder Stromausfall setzt der Torrent dort fort, statt alles neu zu prüfen.
+
+Einstellungen dazu: Verbindungen pro Torrent (Standard 100), zusätzliche öffentliche Tracker (nur für nicht-private Torrents) und „Nach Abschluss alle Daten noch einmal prüfen“.
+
+Die Oberfläche filtert Logs inkrementell (`lib/logFilter.ts`), verdichtet Graphen auf höchstens 400 Punkte (`lib/downsample.ts`), rendert nur sichtbare Zeilen der Torrent-Liste und fragt in der Detailansicht nur die Daten des offenen Tabs ab.
+
+Tastenkürzel: **F1** oder **?** in der App.
+
+## Aufbau
+
+```
+src/main/index.ts                  Bootstrap (ersetzt das WebRTC-Polyfill, siehe unten)
+src/main/app.ts                    Fenster, Tray, IPC, Benachrichtigungen, Zwischenablage
+src/main/engine/TorrentEngine.ts   WebTorrent-Steuerung, Warteschlange, Seed-Ziele, Zeitplan, Statistik
+src/main/engine/InstrumentedStore.ts
+src/main/engine/wireTap.ts         BitTorrent-Protokoll pro Peer (ein- und ausgehend)
+src/main/engine/previewServer.ts   HTTP-Streaming mit Range-Requests (nur 127.0.0.1, Token)
+src/main/log/LogBus.ts
+src/renderer/src/                  React-UI (Zustand, Recharts, Tailwind)
+```
+
+**WebRTC:** WebTorrent lädt über `simple-peer` das native Modul `node-datachannel`. Ein Desktop-Client braucht WebRTC nicht, deshalb ersetzt `src/main/index.ts` das Polyfill per `module.registerHooks` durch einen Platzhalter. Es werden nur WebSocket-Tracker übersprungen, die ausschließlich Browser-Peers liefern.

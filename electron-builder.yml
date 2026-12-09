@@ -1,0 +1,60 @@
+appId: de.torrentscope.app
+productName: Torrentscope
+copyright: Torrentscope
+directories:
+  output: release
+  buildResources: build
+
+# Der Code ist von electron-vite gebündelt; mitgepackt werden nur out/ und die Laufzeit-Abhängigkeiten.
+files:
+  - out/**
+  - package.json
+  - '!**/*.map'
+  # GeoIP: nur die Länderdaten, die Stadtdaten (~108 MB) nutzt die App nicht
+  - '!node_modules/geoip-lite/data/geoip-city*.dat'
+  - '!node_modules/geoip-lite/data/city.checksum'
+  - '!node_modules/**/{test,tests,__tests__,example,examples,docs,.github}/**'
+  - '!node_modules/**/*.{md,markdown,ts,map}'
+asar: true
+asarUnpack:
+  - node_modules/geoip-lite/data/**
+compression: maximum
+# Keine Neukompilierung nativer Module (es gibt nur optionale mit fertigen Prebuilds)
+npmRebuild: false
+electronDist: node_modules/electron/dist
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.ico
+  executableName: Torrentscope
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Torrentscope
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerLanguages: [de_DE, en_US]
+  language: '1031'
+  artifactName: Torrentscope-Setup-${version}.${ext}
+  uninstallDisplayName: Torrentscope
+
+fileAssociations:
+  - ext: torrent
+    name: Torrentscope.torrent
+    description: BitTorrent-Datei
+    mimeType: application/x-bittorrent
+    icon: build/icon.ico
+    role: Editor
+
+protocols:
+  - name: Magnet-Link
+    schemes: [magnet]
