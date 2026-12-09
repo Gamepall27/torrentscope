@@ -29,8 +29,12 @@ export interface PieceLayout {
   numPieces: number
   /** true, wenn das Piece verifiziert vorhanden ist */
   has(index: number): boolean
-  /** Noch fehlende Bytes eines nicht verifizierten Pieces */
-  missing(index: number): number
+  /**
+   * Empfangene Bytes eines noch nicht verifizierten Pieces im Bereich [from, to)
+   * (relativ zum Piece-Anfang). Muss blockgenau zählen, damit Bytes eines Pieces,
+   * das sich mehrere Dateien teilen, nicht jeder Datei gutgeschrieben werden.
+   */
+  received(index: number, from: number, to: number): number
 }
 
 /**
@@ -48,13 +52,30 @@ export function fileDownloaded(layout: PieceLayout, offset: number, length: numb
   for (let i = start; i <= end; i++) {
     const pieceStart = i * pieceLength
     const len = i === layout.numPieces - 1 ? layout.lastPieceLength : pieceLength
-    const got = layout.has(i) ? len : Math.max(0, len - layout.missing(i))
-    if (!got) continue
-    // Nur den Teil des Pieces zählen, der zu dieser Datei gehört (anteilig bei angefangenen Pieces)
-    const from = Math.max(pieceStart, offset)
-    const to = Math.min(pieceStart + len, fileEnd)
-    const overlap = Math.max(0, to - from)
-    downloaded += got === len ? overlap : Math.min(overlap, got)
+    // Nur den Teil des Pieces zählen, der zu dieser Datei gehört
+    const from = Math.max(pieceStart, offset) - pieceStart
+    const to = Math.min(pieceStart + len, fileEnd) - pieceStart
+    if (to <= from) continue
+    downloaded += layout.has(i) ? to - from : Math.min(to - from, Math.max(0, layout.received(i, from, to)))
   }
   return Math.min(downloaded, length)
+}
+
+/** Blockgröße von WebTorrent/torrent-piece */
+export const BLOCK_LENGTH = 1 << 14
+
+/**
+ * Empfangene Bytes im Bereich [from, to) eines Pieces anhand seiner Blöcke
+ * (`blockReceived(b)` = Block b ist da; Blöcke à BLOCK_LENGTH, der letzte ggf. kürzer).
+ */
+export function receivedInRange(pieceLength: number, blockReceived: (block: number) => boolean, from: number, to: number): number {
+  let sum = 0
+  const last = Math.min(Math.ceil(pieceLength / BLOCK_LENGTH), Math.ceil(to / BLOCK_LENGTH)) - 1
+  for (let b = Math.floor(from / BLOCK_LENGTH); b <= last; b++) {
+    if (!blockReceived(b)) continue
+    const bs = b * BLOCK_LENGTH
+    const be = Math.min(bs + BLOCK_LENGTH, pieceLength)
+    sum += Math.max(0, Math.min(be, to) - Math.max(bs, from))
+  }
+  return sum
 }

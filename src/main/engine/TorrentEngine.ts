@@ -30,7 +30,7 @@ import type {
 import type { LogBus, LogInput } from '../log/LogBus'
 import type { Persistence, TorrentRecord, Totals } from '../persistence'
 import { DiskContext, createInstrumentedStore } from './InstrumentedStore'
-import { countBits, fileDownloaded, type PieceLayout } from './bits'
+import { countBits, fileDownloaded, receivedInRange, type PieceLayout } from './bits'
 import { fmtBytes, inTimeWindow } from './format'
 import { clientFromPeerId, peerLabel, tapWire } from './wireTap'
 import { MAX_TORRENT_RETRIES, RateLimiter, classifyTorrentError, errCode, errMessage, retryDelay } from '../resilience'
@@ -46,7 +46,12 @@ function pieceLayout(t: any): PieceLayout | null {
     lastPieceLength: t.lastPieceLength,
     numPieces: t.pieces.length,
     has: (i) => bf.get(i),
-    missing: (i) => t.pieces[i]?.missing ?? 0
+    received: (i, from, to) => {
+      const piece = t.pieces[i]
+      const buf: unknown[] | null | undefined = piece?._buffer
+      if (!piece || !buf) return 0
+      return receivedInRange(piece.length, (blk) => !!buf[blk], from, to)
+    }
   }
 }
 /** Ohne empfangene Daten so lange warten, bevor ein Torrent weich neu gestartet wird */
