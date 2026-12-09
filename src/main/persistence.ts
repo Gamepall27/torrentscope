@@ -78,6 +78,7 @@ export function defaultSettings(downloadsDir: string): Settings {
     extraTrackersEnabled: true,
     extraTrackers: [...DEFAULT_EXTRA_TRACKERS],
     verifyOnComplete: false,
+    downloadOnly: false,
     seedRatioLimit: 0,
     seedTimeLimit: 0,
     notifyOnComplete: true,
