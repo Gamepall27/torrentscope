@@ -376,6 +376,15 @@ export function clampLogBuffer(n: unknown): number {
   return Math.min(LOG_BUFFER_MAX, Math.max(LOG_BUFFER_MIN, v))
 }
 
+/** Höchstzahl der Pieces im RAM-Cache. Ein Slot ist ein ganzes Piece (oft 4–16 MB, teils mehr). */
+export const CACHE_SLOTS_MAX = 50
+
+/** Begrenzt den RAM-Cache für Pieces auf 0 … CACHE_SLOTS_MAX */
+export function clampCacheSlots(n: unknown): number {
+  const v = typeof n === 'number' && Number.isFinite(n) ? Math.round(n) : 0
+  return Math.min(CACHE_SLOTS_MAX, Math.max(0, v))
+}
+
 export const DEFAULT_CATEGORIES = ['Filme', 'Serien', 'Musik', 'Software', 'Linux-ISOs', 'Sonstiges']
 
 // ---------- Events Main → Renderer ----------

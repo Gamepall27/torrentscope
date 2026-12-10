@@ -1,11 +1,14 @@
 import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs'
 import { copyFile, mkdir, open, rename, stat, unlink } from 'node:fs/promises'
+import { freemem, totalmem } from 'node:os'
+import { getHeapStatistics } from 'node:v8'
 import { basename, dirname, join, parse as parsePath, resolve } from 'node:path'
 import type { Readable } from 'node:stream'
 import WebTorrent from 'webtorrent'
 import parseTorrent, { toMagnetURI } from 'parse-torrent'
 import createTorrent from 'create-torrent'
 import mime from 'mime'
+import { clampCacheSlots } from '../../shared/types'
 import type {
   AddRequest,
   CreateTorrentRequest,
@@ -39,6 +42,7 @@ import { createRarestPicker } from './pieceSelect'
 import { installFastMse } from './fastMse'
 import { coalesceWrites } from './coalesceWrites'
 import { isPortError, pickPort } from './portPicker'
+import { WriteBacklog, effectiveDownRate, underPressure } from './memoryGuard'
 import { MAX_TORRENT_RETRIES, RateLimiter, classifyTorrentError, errCode, errMessage, retryDelay } from '../resilience'
 
 const MiB = 1024 * 1024
@@ -206,6 +210,11 @@ export class TorrentEngine {
   private portOverride: number | null = null
   private clientRestarts = new RateLimiter(3, 60_000)
   private diskToasts = new Map<string, number>()
+  /** Fertige Pieces, die noch auf das Schreiben warten (über alle Torrents) */
+  private backlog = new WriteBacklog()
+  /** Speicher des Prozesses oder Systems wird knapp */
+  private memPressure = false
+  private appliedUserDown = -2
 
   constructor(
     private settings: Settings,
@@ -220,6 +229,7 @@ export class TorrentEngine {
     this.totals.countriesSince ??= Date.now()
     this.countryTally = new CountryTally(this.totals.countries)
     for (const rec of session.torrents) this.live.set(rec.infoHash, this.newLive(rec))
+    this.backlog.onChange = (active, bytes) => this.onBacklogChange(active, bytes)
   }
 
   // ======================================================================
@@ -430,7 +440,9 @@ export class TorrentEngine {
   }
 
   private newContext(lt: Live): DiskContext {
-    return new DiskContext((op) => this.onDiskOp(lt, op), !lt.rec.bitfield)
+    const ctx = new DiskContext((op) => this.onDiskOp(lt, op), !lt.rec.bitfield)
+    ctx.backlog = this.backlog
+    return ctx
   }
 
   // ======================================================================
@@ -631,7 +643,7 @@ export class TorrentEngine {
       const t = this.client.add(torrentId, {
         path: rec.path,
         store: createInstrumentedStore(lt.ctx),
-        storeCacheSlots: this.settings.storeCacheSlots,
+        storeCacheSlots: clampCacheSlots(this.settings.storeCacheSlots),
         deselect: true,
         bitfield,
         strategy: rec.sequential ? 'sequential' : 'rarest'
@@ -1153,22 +1165,57 @@ export class TorrentEngine {
     }
   }
 
+  private onBacklogChange(active: boolean, bytes: number): void {
+    this.log({
+      cat: 'disk',
+      level: active ? 'warn' : 'info',
+      msg: active
+        ? `Platte kommt nicht hinterher: ${fmtBytes(bytes)} warten im RAM aufs Schreiben – Download wird gebremst`
+        : 'Schreibrückstau abgebaut – Download läuft wieder normal'
+    })
+    try {
+      this.applyLimits()
+    } catch (err) {
+      this.internalError('Bandbreitenlimits', err)
+    }
+  }
+
+  /** Sicherheitsnetz: Bei knappem Speicher den Download bremsen, bevor der Prozess abstürzt */
+  private checkMemory(): void {
+    const h = getHeapStatistics()
+    const sample = { heapUsed: h.used_heap_size, heapLimit: h.heap_size_limit, freeMem: freemem(), totalMem: totalmem() }
+    const next = underPressure(sample, this.memPressure)
+    if (next === this.memPressure) return
+    this.memPressure = next
+    const detail = `Heap ${fmtBytes(sample.heapUsed)} von ${fmtBytes(sample.heapLimit)}, frei im System ${fmtBytes(sample.freeMem)}`
+    if (next) {
+      this.log({ cat: 'app', level: 'warn', msg: `Arbeitsspeicher knapp (${detail}) – Download wird gebremst` })
+      this.host.send('toast', { kind: 'warn', text: 'Arbeitsspeicher knapp – Downloads werden vorübergehend gebremst' })
+    } else {
+      this.log({ cat: 'app', level: 'info', msg: `Arbeitsspeicher wieder ausreichend (${detail}) – Download läuft wieder normal` })
+    }
+  }
+
   private applyLimits(): void {
     const s = this.settings
     this.altLimits = s.schedule.enabled && inTimeWindow(new Date(), s.schedule.from, s.schedule.to, s.schedule.days)
     const downK = this.altLimits ? s.schedule.downloadLimit : s.downloadLimit
     const upK = this.altLimits ? s.schedule.uploadLimit : s.uploadLimit
-    const down = downK > 0 ? downK * 1024 : -1
+    const userDown = downK > 0 ? downK * 1024 : -1
     const up = upK > 0 ? upK * 1024 : -1
+    // Platte kommt nicht hinterher oder RAM knapp: Download bremsen, damit keine Pieces im RAM auflaufen
+    const down = effectiveDownRate(userDown, this.backlog.active || this.memPressure)
     if (down !== this.appliedLimits.down || up !== this.appliedLimits.up) {
       if (!this.client || this.client.destroyed) return
       this.client.throttleDownload(down)
       this.client.throttleUpload(up)
-      if (this.appliedLimits.down !== -2) {
+      const userChanged = userDown !== this.appliedUserDown || up !== this.appliedLimits.up
+      this.appliedUserDown = userDown
+      if (this.appliedLimits.down !== -2 && userChanged) {
         this.log({
           cat: 'app',
           level: 'info',
-          msg: `Bandbreite: ↓ ${down < 0 ? 'unbegrenzt' : `${downK} KiB/s`} · ↑ ${up < 0 ? 'unbegrenzt' : `${upK} KiB/s`}${this.altLimits ? ' (Zeitplan aktiv)' : ''}`
+          msg: `Bandbreite: ↓ ${userDown < 0 ? 'unbegrenzt' : `${downK} KiB/s`} · ↑ ${up < 0 ? 'unbegrenzt' : `${upK} KiB/s`}${this.altLimits ? ' (Zeitplan aktiv)' : ''}`
         })
       }
       this.appliedLimits = { down, up }
@@ -1215,6 +1262,11 @@ export class TorrentEngine {
     // Client-Watchdog: WebTorrent zerstört den Client bei schweren Fehlern
     if (!this.restarting && (!this.client || this.client.destroyed)) {
       if (this.clientRestarts.allow()) void this.restartClient('Client wurde unerwartet beendet')
+    }
+    try {
+      this.checkMemory()
+    } catch (err) {
+      this.internalError('Speicherprüfung', err)
     }
     try {
       this.applyLimits()
@@ -1267,8 +1319,11 @@ export class TorrentEngine {
         writeOps: di.writeOps,
         diskMs: ops ? di.msSum / ops : 0
       }
-      lt.history.push(s)
-      if (lt.history.length > HISTORY_LEN) lt.history.shift()
+      // Pausierte/wartende Torrents brauchen keinen Verlauf – bei vielen Torrents kostet er sonst viel RAM
+      if (t) {
+        lt.history.push(s)
+        if (lt.history.length > HISTORY_LEN) lt.history.shift()
+      } else if (lt.history.length) lt.history = []
       perTorrent[lt.rec.infoHash] = s
       g.down += s.down
       g.up += s.up

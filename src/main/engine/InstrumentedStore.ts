@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import FSChunkStore from 'fs-chunk-store'
 import type { DiskFileSpan, DiskOpInfo, DiskReason, DiskTotals } from '../../shared/types'
 import { FS_RETRY_ATTEMPTS, errCode, errMessage, isTransientFsError, withFsRetry } from '../resilience'
+import type { WriteBacklog } from './memoryGuard'
 
 type Cb<T = void> = (err: Error | null, value?: T) => void
 
@@ -40,6 +41,8 @@ export class DiskContext {
   dirty = new Set<string>()
   /** Wie oft eine gescheiterte uTP-Verbindung sofort per TCP neu versucht wurde */
   utpFallbacks = 0
+  /** Gemeinsamer Zähler aller Torrents für Pieces, die im RAM auf das Schreiben warten */
+  backlog?: WriteBacklog
 
   constructor(
     public onOp: (op: DiskOpInfo) => void,
@@ -208,9 +211,13 @@ export function createInstrumentedStore(ctx: DiskContext, Inner: any = FSChunkSt
       const reason = ctx.writeReason
       const files = this.spans(index * this.chunkLength, buf.length)
       const base = { op: 'write' as const, piece: index, offset: 0, length: buf.length, files, reason }
+      const backlog = ctx.backlog
+      const len = buf.length
+      backlog?.add(len)
       withFsRetry<void>(
         (done) => this.inner.put(index, buf, done),
         (err) => {
+          backlog?.done(len)
           try {
             const ms = performance.now() - start
             ctx.totals.writeOps++
