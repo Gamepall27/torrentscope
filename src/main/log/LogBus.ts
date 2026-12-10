@@ -8,6 +8,12 @@ const MAX_FILE_BYTES = 100 * 1024 * 1024
 const MAX_BATCH = LOG_BUFFER_MAX
 /** Nach einem Schreibfehler der Logdatei so lange warten, bevor es erneut versucht wird */
 const SINK_RETRY_MS = 5 * 60_000
+/**
+ * Höchstens so viele Bytes dürfen im Schreibpuffer der Logdatei warten. Kommt die Platte nicht
+ * hinterher (z. B. Disk-/Wire-Logging bei hoher Geschwindigkeit), wächst der Puffer des
+ * WriteStreams sonst unbegrenzt im RAM. Darüber werden Zeilen für die Datei verworfen und gezählt.
+ */
+export const MAX_FILE_PENDING_BYTES = 16 * 1024 * 1024
 
 export type LogInput = Omit<LogEntry, 'id' | 't'> & { t?: number }
 
@@ -55,6 +61,8 @@ export class LogBus {
   private fileTimer: NodeJS.Timeout | null = null
   /** Anzahl write()-Aufrufe auf die Logdatei (für Tests/Diagnose) */
   fileWrites = 0
+  /** Für die Datei verworfene Zeilen, weil ihr Schreibpuffer voll war (seit dem letzten Hinweis) */
+  fileDropped = 0
 
   constructor(private opts: LogBusOptions) {
     this.ring = new Array(clampCapacity(opts.capacity))
@@ -240,9 +248,28 @@ export class LogBus {
   /** Schreibt alle gesammelten Zeilen mit einem einzigen write() */
   flushFile(): void {
     if (!this.fileBuf.length) return
-    const chunk = this.fileBuf.join('')
+    if (!this.file) {
+      this.fileBuf = []
+      return
+    }
+    if (this.file.writableLength > MAX_FILE_PENDING_BYTES) {
+      this.fileDropped += this.fileBuf.length
+      this.fileBuf = []
+      return
+    }
+    let chunk = this.fileBuf.join('')
     this.fileBuf = []
-    if (!this.file) return
+    if (this.fileDropped) {
+      const note: LogEntry = {
+        id: -1,
+        t: now(),
+        cat: 'app',
+        level: 'warn',
+        msg: `${this.fileDropped} Log-Einträge nicht in die Logdatei geschrieben (Platte kam nicht hinterher)`
+      }
+      chunk = JSON.stringify(note) + '\n' + chunk
+      this.fileDropped = 0
+    }
     try {
       this.fileWrites++
       this.file.write(chunk)

@@ -1,6 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { DEFAULT_CATEGORIES, DEFAULT_EXTRA_TRACKERS, LOG_BUFFER_MAX, clampLogBuffer, type FilePriority, type Settings } from '../shared/types'
+import { DEFAULT_CATEGORIES, DEFAULT_EXTRA_TRACKERS, LOG_BUFFER_MAX, clampCacheSlots, clampLogBuffer, type FilePriority, type Settings } from '../shared/types'
 import { isTransientFsError, type ErrorKind } from './resilience'
 import { sanitizeCountryCounts, type CountryCounts } from './engine/countryTally'
 
@@ -238,6 +238,8 @@ export class Persistence {
     const merged = mergeTyped(defaults, saved)
     return {
       ...merged,
+      // Früher unbegrenzt – ein großer Wert hielt hunderte Pieces im RAM
+      storeCacheSlots: clampCacheSlots(merged.storeCacheSlots),
       schedule: mergeTyped(defaults.schedule, saved.schedule),
       log: (() => {
         const log = mergeTyped(defaults.log, saved.log)

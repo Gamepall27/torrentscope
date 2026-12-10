@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { FolderOpen, Save } from 'lucide-react'
-import { LOG_BUFFER_MAX, LOG_BUFFER_MIN, clampLogBuffer, type Settings } from '@shared/types'
+import { CACHE_SLOTS_MAX, LOG_BUFFER_MAX, LOG_BUFFER_MIN, clampCacheSlots, clampLogBuffer, type Settings } from '@shared/types'
 import { useApp } from '@/store/app'
 import { Toggle } from '@/components/ui'
 
@@ -175,8 +175,8 @@ export function SettingsView() {
               hint="Sehr viele Einträge (tausende pro Sekunde bei hoher Geschwindigkeit)"
             />
             <Toggle checked={s.log.dht} onChange={(v) => upLog('dht', v)} label="DHT-Ereignisse loggen" />
-            <Field label="RAM-Cache für gelesene Pieces (0 = jeder Lesevorgang geht auf die Platte)">
-              <NumInput value={s.storeCacheSlots} onChange={(v) => up('storeCacheSlots', v)} />
+            <Field label={`RAM-Cache für gelesene Pieces (0–${CACHE_SLOTS_MAX}, 0 = jeder Lesevorgang geht auf die Platte)`}>
+              <NumInput value={s.storeCacheSlots} onChange={(v) => up('storeCacheSlots', clampCacheSlots(v))} />
             </Field>
             <p className="-mt-1 text-xs text-muted">Mit Cache werden wiederholte Lesezugriffe aus dem RAM bedient und erscheinen nicht im Disk-Log.</p>
             <Field label={`Einträge im Speicher (Ringpuffer, ${LOG_BUFFER_MIN.toLocaleString('de-DE')}–${LOG_BUFFER_MAX.toLocaleString('de-DE')})`}>
